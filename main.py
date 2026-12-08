@@ -31,14 +31,11 @@ PERFIL_USUARIO = os.getenv(
 )
 
 MODELOS = [
-    "gemini-4-carbon",
-    "gemini-4-hydrogen",
-    "gemini-4-neon",
     "gemini-3.6-flash",
     "gemini-3.8-flash",
     "gemini-3.7-flash",
+    "gemini-4-hydrogen",
 ]
-
 # Límite de descarga de la API de bots de Telegram
 MAX_BYTES = 20 * 1024 * 1024
 
