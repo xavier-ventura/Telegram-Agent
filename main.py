@@ -31,10 +31,12 @@ PERFIL_USUARIO = os.getenv(
 )
 
 MODELOS = [
+    "gemini-4-carbon",
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
     "gemini-3.6-flash",
     "gemini-3.8-flash",
     "gemini-3.7-flash",
-    "gemini-4-argon",
 ]
 
 # Límite de descarga de la API de bots de Telegram
@@ -91,7 +93,42 @@ MESES = (
 )
 
 
-def construir_config_ia(recuerdos: list[str]) -> types.GenerateContentConfig:
+def consultar_tiempo(ciudad: str) -> str:
+    """Consulta la temperatura y el tiempo meteorológico actual en una ciudad."""
+    try:
+        geo = httpx.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={"name": ciudad, "count": 1, "language": "es", "format": "json"},
+            timeout=10.0,
+        ).json()
+        resultados = geo.get("results")
+        if not resultados:
+            return f"No encontré coordenadas para {ciudad}."
+
+        lugar = resultados[0]
+        clima = httpx.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": lugar["latitude"],
+                "longitude": lugar["longitude"],
+                "current": "temperature_2m,apparent_temperature,precipitation,wind_speed_10m",
+                "timezone": "auto",
+            },
+            timeout=10.0,
+        ).json().get("current", {})
+
+        return (
+            f"Tiempo actual en {lugar['name']} ({lugar.get('country', '')}): "
+            f"{clima.get('temperature_2m')} °C (sensación térmica {clima.get('apparent_temperature')} °C), "
+            f"precipitación {clima.get('precipitation')} mm, viento {clima.get('wind_speed_10m')} km/h."
+        )
+    except Exception as e:
+        return f"Error consultando el tiempo: {e}"
+
+
+def construir_config_ia(
+    recuerdos: list[str], usar_herramientas: bool = True
+) -> types.GenerateContentConfig:
     ahora = datetime.now(ZoneInfo("Europe/Madrid"))
     fecha_actual = (
         f"{DIAS_SEMANA[ahora.weekday()]}, {ahora.day} de {MESES[ahora.month - 1]} "
@@ -109,13 +146,13 @@ def construir_config_ia(recuerdos: list[str]) -> types.GenerateContentConfig:
         f"Contexto fijo del usuario:\n{PERFIL_USUARIO.strip()}"
         f"{bloque_recuerdos}\n\n"
         "Reglas:\n"
-        "- Usa la búsqueda de Google cuando te pregunten por el tiempo, noticias, precios, horarios o datos actuales.\n"
-        "- Nunca inventes datos en tiempo real si no puedes verificarlos.\n"
+        "- Si preguntan por el tiempo o temperatura, usa la función consultar_tiempo.\n"
+        "- Nunca inventes datos en tiempo real.\n"
         "- Ten en cuenta el contexto del usuario de forma natural sin repetirlo innecesariamente."
     )
     return types.GenerateContentConfig(
         system_instruction=instrucciones,
-        tools=[types.Tool(google_search=types.GoogleSearch())],
+        tools=[consultar_tiempo] if usar_herramientas else None,
     )
 
 
@@ -129,20 +166,23 @@ def generar_respuesta_ia(contenido, texto_historial: str, estado: dict) -> str:
         )
         for turno in estado["historial"]
     ]
-    config = construir_config_ia(estado["recuerdos"])
 
     for modelo in MODELOS:
-        try:
-            chat = client.chats.create(model=modelo, config=config, history=historial_sdk)
-            respuesta = chat.send_message(contenido)
-            texto_salida = (respuesta.text or "").strip()
-            if not texto_salida:
-                raise ValueError("respuesta vacía")
-            estado["historial"].append({"role": "user", "text": texto_historial})
-            estado["historial"].append({"role": "model", "text": texto_salida})
-            return texto_salida
-        except Exception as e:
-            print(f"Fallo con {modelo}: {e}")
+        for usar_herramientas in (True, False):
+            try:
+                config = construir_config_ia(
+                    estado["recuerdos"], usar_herramientas=usar_herramientas
+                )
+                chat = client.chats.create(model=modelo, config=config, history=historial_sdk)
+                respuesta = chat.send_message(contenido)
+                texto_salida = (respuesta.text or "").strip()
+                if not texto_salida:
+                    raise ValueError("respuesta vacía")
+                estado["historial"].append({"role": "user", "text": texto_historial})
+                estado["historial"].append({"role": "model", "text": texto_salida})
+                return texto_salida
+            except Exception as e:
+                print(f"Fallo con {modelo} (tools={usar_herramientas}): {e}")
 
     return "No he podido procesarlo ahora; inténtalo de nuevo en unos segundos."
 
