@@ -5,6 +5,8 @@ import traceback
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import time
+import html
+import re
 
 import httpx
 from dotenv import load_dotenv
@@ -164,7 +166,8 @@ def construir_config_ia(
         "Reglas:\n"
         "- Si preguntan por el tiempo o temperatura, usa la función consultar_tiempo.\n"
         "- Nunca inventes datos en tiempo real.\n"
-        "- Ten en cuenta el contexto del usuario de forma natural sin repetirlo innecesariamente."
+        "- Ten en cuenta el contexto del usuario de forma natural sin repetirlo innecesariamente.\n"
+        "- No uses tablas Markdown (usa listas con viñetas en su lugar).\n"
     )
     return types.GenerateContentConfig(
         system_instruction=instrucciones,
@@ -217,16 +220,81 @@ def generar_respuesta_ia(contenido, texto_historial: str, estado: dict) -> str:
     return "No he podido procesarlo ahora; inténtalo de nuevo en unos segundos."
 
 
+def markdown_a_html_telegram(texto: str) -> str:
+    """Convierte el Markdown habitual de Gemini al subconjunto HTML de Telegram."""
+    bloques_codigo: list[str] = []
+    codigos_inline: list[str] = []
+
+    def guardar_bloque(match: re.Match) -> str:
+        codigo = html.escape(match.group(1).strip("\n"), quote=False)
+        bloques_codigo.append(f"<pre><code>{codigo}</code></pre>")
+        return f"\x00BLOQUE{len(bloques_codigo) - 1}\x00"
+
+    def guardar_inline(match: re.Match) -> str:
+        codigo = html.escape(match.group(1), quote=False)
+        codigos_inline.append(f"<code>{codigo}</code>")
+        return f"\x00INLINE{len(codigos_inline) - 1}\x00"
+
+    # 1. Protege bloques de código antes de escapar HTML o tocar asteriscos
+    texto = re.sub(r"```(?:\w+)?\n?(.*?)```", guardar_bloque, texto, flags=re.DOTALL)
+    texto = re.sub(r"`([^`\n]+)`", guardar_inline, texto)
+
+    # 2. Escapa caracteres especiales de HTML en el resto del texto
+    texto = html.escape(texto, quote=False)
+
+    # 3. Convierte encabezados, viñetas, negritas, cursivas, tachado y enlaces
+    texto = re.sub(r"^#{1,6}\s+(.+)$", r"<b>\1</b>", texto, flags=re.MULTILINE)
+    texto = re.sub(r"^[\*\-]\s+", "• ", texto, flags=re.MULTILINE)
+    texto = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", texto, flags=re.DOTALL)
+    texto = re.sub(r"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)", r"<i>\1</i>", texto)
+    texto = re.sub(r"~~(.+?)~~", r"<s>\1</s>", texto)
+    texto = re.sub(r"\[([^\]]+)\]\((https?://[^\)]+)\)", r'<a href="\2">\1</a>', texto)
+
+    # 4. Restaura el código protegido
+    for idx, bloque in enumerate(bloques_codigo):
+        texto = texto.replace(f"\x00BLOQUE{idx}\x00", bloque)
+    for idx, inline in enumerate(codigos_inline):
+        texto = texto.replace(f"\x00INLINE{idx}\x00", inline)
+
+    return texto
+
+
+def dividir_texto(texto: str, limite: int = 3500) -> list[str]:
+    """Divide mensajes largos por saltos de línea para no cortar etiquetas a la mitad."""
+    if len(texto) <= limite:
+        return [texto]
+    fragmentos = []
+    while texto:
+        if len(texto) <= limite:
+            fragmentos.append(texto)
+            break
+        corte = texto.rfind("\n", 0, limite)
+        if corte == -1:
+            corte = limite
+        fragmentos.append(texto[:corte])
+        texto = texto[corte:].lstrip("\n")
+    return fragmentos
+
+
 async def enviar_telegram(chat_id: int, texto: str):
     if not texto:
         return
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     async with httpx.AsyncClient(timeout=30.0) as http:
-        # Telegram admite como máximo 4096 caracteres por mensaje
-        for i in range(0, len(texto), 4000):
-            res = await http.post(url, json={"chat_id": chat_id, "text": texto[i : i + 4000]})
+        for fragmento in dividir_texto(texto):
+            html_formateado = markdown_a_html_telegram(fragmento)
+            res = await http.post(
+                url,
+                json={
+                    "chat_id": chat_id,
+                    "text": html_formateado,
+                    "parse_mode": "HTML",
+                },
+            )
+            # Respaldo automático a texto plano si Telegram rechaza alguna etiqueta
             if res.status_code != 200:
-                print(f"Error enviando a Telegram ({res.status_code}): {res.text}")
+                print(f"Aviso HTML Telegram ({res.status_code}), reenviando plano: {res.text}")
+                await http.post(url, json={"chat_id": chat_id, "text": fragmento})
 
 
 async def marcar_escribiendo(chat_id: int):
