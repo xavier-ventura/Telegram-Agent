@@ -1,12 +1,13 @@
 import asyncio
+from collections.abc import Callable
+from datetime import datetime
+import html
 import json
 import os
-import traceback
-from datetime import datetime
-from zoneinfo import ZoneInfo
-import time
-import html
 import re
+import time
+import traceback
+from zoneinfo import ZoneInfo
 
 import httpx
 from dotenv import load_dotenv
@@ -19,12 +20,15 @@ load_dotenv()
 app = FastAPI(title="Agente IA Telegram")
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-MI_CHAT_ID = os.getenv("MI_CHAT_ID")  # Opcional: restringe el bot solo a tu usuario
+MI_CHAT_ID = os.getenv("MI_CHAT_ID")
 
-# Opcional: persistencia externa gratuita para que Render no borre la memoria al dormirse
 REDIS_URL = os.getenv("UPSTASH_REDIS_REST_URL")
 REDIS_TOKEN = os.getenv("UPSTASH_REDIS_REST_TOKEN")
+
+PERFIL_USUARIO = os.getenv(
+    "PERFIL_USUARIO",
+    "Usuario general. Responde de forma útil y directa en español.",
+)
 
 API_KEYS = [
     k.strip()
@@ -41,26 +45,79 @@ if not API_KEYS:
 
 CLIENTES = [genai.Client(api_key=k) for k in API_KEYS]
 
-# Pausa temporalmente cada combinación (indice_clave, modelo) tras un error 429
-enfriamiento_cuota: dict[tuple[int, str], float] = {}
-
-PERFIL_USUARIO = os.getenv(
-    "PERFIL_USUARIO",
-    "Usuario general. Responde de forma útil y directa en español.",
-)
-
 MODELOS = [
     "gemini-3.6-flash",
     "gemini-3.8-flash",
     "gemini-3.7-flash",
     "gemini-4-hydrogen",
 ]
-# Límite de descarga de la API de bots de Telegram
+
 MAX_BYTES = 20 * 1024 * 1024
 
-# Respaldo en RAM y bloqueos para evitar que dos mensajes seguidos se pisen
 memoria_ram: dict[int, dict] = {}
 locks_chat: dict[int, asyncio.Lock] = {}
+enfriamiento_cuota: dict[tuple[int, str], float] = {}
+claves_invalidas: set[int] = set()
+
+DIAS_SEMANA = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
+MESES = (
+    "enero", "febrero", "marzo", "abril", "mayo", "junio",
+    "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+)
+
+
+class ProgresoTelegram:
+    """Envía un mensaje temporal de estado, lo actualiza por fases y lo elimina al acabar."""
+
+    def __init__(self, chat_id: int):
+        self.chat_id = chat_id
+        self.message_id: int | None = None
+        self.ultimo_texto: str = ""
+        self.cerrado: bool = False
+
+    async def actualizar(self, texto: str):
+        if self.cerrado or not texto or texto == self.ultimo_texto:
+            return
+        self.ultimo_texto = texto
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as http:
+                if self.message_id is None:
+                    res = await http.post(
+                        f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
+                        json={
+                            "chat_id": self.chat_id,
+                            "text": texto,
+                            "disable_notification": True,
+                        },
+                    )
+                    if res.status_code == 200:
+                        self.message_id = res.json().get("result", {}).get("message_id")
+                else:
+                    await http.post(
+                        f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/editMessageText",
+                        json={
+                            "chat_id": self.chat_id,
+                            "message_id": self.message_id,
+                            "text": texto,
+                        },
+                    )
+        except Exception as e:
+            print(f"Aviso actualizando estado: {e}")
+
+    async def limpiar(self):
+        self.cerrado = True
+        if self.message_id is None:
+            return
+        msg_id = self.message_id
+        self.message_id = None
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as http:
+                await http.post(
+                    f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/deleteMessage",
+                    json={"chat_id": self.chat_id, "message_id": msg_id},
+                )
+        except Exception as e:
+            print(f"Aviso borrando mensaje de estado: {e}")
 
 
 async def leer_estado(chat_id: int) -> dict:
@@ -86,7 +143,6 @@ async def leer_estado(chat_id: int) -> dict:
 
 
 async def guardar_estado(chat_id: int, estado: dict):
-    # Limita el historial a los últimos 20 mensajes para no saturar el contexto
     estado["historial"] = estado["historial"][-20:]
     memoria_ram[chat_id] = estado
     if REDIS_URL and REDIS_TOKEN:
@@ -102,50 +158,55 @@ async def guardar_estado(chat_id: int, estado: dict):
             print(f"Aviso guardando en Redis: {type(e).__name__}: {e}")
 
 
-DIAS_SEMANA = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
-MESES = (
-    "enero", "febrero", "marzo", "abril", "mayo", "junio",
-    "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
-)
+def crear_herramienta_tiempo(
+    avisar_estado: Callable[[str], None] | None = None,
+) -> Callable[[str], str]:
+    def consultar_tiempo(ciudad: str) -> str:
+        """Consulta la temperatura y el tiempo meteorológico actual en una ciudad.
+        Pasa solo el nombre de la ciudad sin país (ejemplo: 'Valencia', 'Madrid')."""
+        try:
+            nombre_limpio = ciudad.split(",")[0].strip()
+            if avisar_estado:
+                avisar_estado(f"🌤 Consultando el tiempo en {nombre_limpio}...")
 
+            geo = httpx.get(
+                "https://geocoding-api.open-meteo.com/v1/search",
+                params={"name": nombre_limpio, "count": 1, "language": "es", "format": "json"},
+                timeout=10.0,
+            ).json()
+            resultados = geo.get("results")
+            if not resultados:
+                return f"No encontré coordenadas para {ciudad}."
 
-def consultar_tiempo(ciudad: str) -> str:
-    """Consulta la temperatura y el tiempo meteorológico actual en una ciudad.
-    Pasa solo el nombre de la ciudad sin país (ejemplo: 'Valencia', 'Madrid')."""
-    try:
-        nombre_limpio = ciudad.split(",")[0].strip()
-        geo = httpx.get(
-            "https://geocoding-api.open-meteo.com/v1/search",
-            params={"name": nombre_limpio, "count": 1, "language": "es", "format": "json"},
-            timeout=10.0,
-        ).json()
-        resultados = geo.get("results")
-        if not resultados:
-            return f"No encontré coordenadas para {ciudad}."
+            lugar = resultados[0]
+            clima = httpx.get(
+                "https://api.open-meteo.com/v1/forecast",
+                params={
+                    "latitude": lugar["latitude"],
+                    "longitude": lugar["longitude"],
+                    "current": "temperature_2m,apparent_temperature,precipitation,wind_speed_10m",
+                    "timezone": "auto",
+                },
+                timeout=10.0,
+            ).json().get("current", {})
 
-        lugar = resultados[0]
-        clima = httpx.get(
-            "https://api.open-meteo.com/v1/forecast",
-            params={
-                "latitude": lugar["latitude"],
-                "longitude": lugar["longitude"],
-                "current": "temperature_2m,apparent_temperature,precipitation,wind_speed_10m",
-                "timezone": "auto",
-            },
-            timeout=10.0,
-        ).json().get("current", {})
+            if avisar_estado:
+                avisar_estado("✍️ Redactando respuesta...")
 
-        return (
-            f"Tiempo actual en {lugar['name']} ({lugar.get('country', '')}): "
-            f"{clima.get('temperature_2m')} °C (sensación térmica {clima.get('apparent_temperature')} °C), "
-            f"precipitación {clima.get('precipitation')} mm, viento {clima.get('wind_speed_10m')} km/h."
-        )
-    except Exception as e:
-        return f"Error consultando el tiempo: {e}"
+            return (
+                f"Tiempo actual en {lugar['name']} ({lugar.get('country', '')}): "
+                f"{clima.get('temperature_2m')} °C (sensación térmica {clima.get('apparent_temperature')} °C), "
+                f"precipitación {clima.get('precipitation')} mm, viento {clima.get('wind_speed_10m')} km/h."
+            )
+        except Exception as e:
+            return f"Error consultando el tiempo: {e}"
+
+    return consultar_tiempo
 
 
 def construir_config_ia(
-    recuerdos: list[str], usar_herramientas: bool = True
+    recuerdos: list[str],
+    herramientas: list | None = None,
 ) -> types.GenerateContentConfig:
     ahora = datetime.now(ZoneInfo("Europe/Madrid"))
     fecha_actual = (
@@ -166,18 +227,21 @@ def construir_config_ia(
         "Reglas:\n"
         "- Si preguntan por el tiempo o temperatura, usa la función consultar_tiempo.\n"
         "- Nunca inventes datos en tiempo real.\n"
-        "- Ten en cuenta el contexto del usuario de forma natural sin repetirlo innecesariamente.\n"
         "- No uses tablas Markdown (usa listas con viñetas en su lugar).\n"
+        "- Ten en cuenta el contexto del usuario de forma natural sin repetirlo innecesariamente."
     )
     return types.GenerateContentConfig(
         system_instruction=instrucciones,
-        tools=[consultar_tiempo] if usar_herramientas else None,
+        tools=herramientas,
     )
 
 
-def generar_respuesta_ia(contenido, texto_historial: str, estado: dict) -> str:
-    """contenido: texto o lista [Part, instruccion].
-    texto_historial: resumen en texto que se guarda en el historial."""
+def generar_respuesta_ia(
+    contenido,
+    texto_historial: str,
+    estado: dict,
+    avisar_estado: Callable[[str], None] | None = None,
+) -> str:
     historial_sdk = [
         types.Content(
             role=turno["role"],
@@ -187,15 +251,16 @@ def generar_respuesta_ia(contenido, texto_historial: str, estado: dict) -> str:
     ]
 
     ahora = time.monotonic()
+    herramienta_tiempo = crear_herramienta_tiempo(avisar_estado)
 
-    # Mantiene las herramientas activas probando primero todos los modelos y claves
     for usar_herramientas in (True, False):
         config = construir_config_ia(
-            estado["recuerdos"], usar_herramientas=usar_herramientas
+            estado["recuerdos"],
+            herramientas=[herramienta_tiempo] if usar_herramientas else None,
         )
         for modelo in MODELOS:
             for idx, cliente in enumerate(CLIENTES):
-                if enfriamiento_cuota.get((idx, modelo), 0) > ahora:
+                if idx in claves_invalidas or enfriamiento_cuota.get((idx, modelo), 0) > ahora:
                     continue
                 try:
                     chat = cliente.chats.create(
@@ -210,9 +275,11 @@ def generar_respuesta_ia(contenido, texto_historial: str, estado: dict) -> str:
                     return texto_salida
                 except Exception as e:
                     error_txt = str(e)
-                    if "429" in error_txt or "RESOURCE_EXHAUSTED" in error_txt:
-                        # Evita reintentar esa clave+modelo durante 65 s tras un límite RPM
-                        enfriamiento_cuota[(idx, modelo)] = time.monotonic() + 65
+                    if "403" in error_txt or "PERMISSION_DENIED" in error_txt or "API_KEY_INVALID" in error_txt:
+                        claves_invalidas.add(idx)
+                    elif "429" in error_txt or "RESOURCE_EXHAUSTED" in error_txt:
+                        pausa = 3600 if "PerDay" in error_txt else 65
+                        enfriamiento_cuota[(idx, modelo)] = time.monotonic() + pausa
                     print(
                         f"Fallo con {modelo} (clave #{idx + 1}, tools={usar_herramientas}): {e}"
                     )
@@ -221,7 +288,6 @@ def generar_respuesta_ia(contenido, texto_historial: str, estado: dict) -> str:
 
 
 def markdown_a_html_telegram(texto: str) -> str:
-    """Convierte el Markdown habitual de Gemini al subconjunto HTML de Telegram."""
     bloques_codigo: list[str] = []
     codigos_inline: list[str] = []
 
@@ -235,14 +301,10 @@ def markdown_a_html_telegram(texto: str) -> str:
         codigos_inline.append(f"<code>{codigo}</code>")
         return f"\x00INLINE{len(codigos_inline) - 1}\x00"
 
-    # 1. Protege bloques de código antes de escapar HTML o tocar asteriscos
     texto = re.sub(r"```(?:\w+)?\n?(.*?)```", guardar_bloque, texto, flags=re.DOTALL)
     texto = re.sub(r"`([^`\n]+)`", guardar_inline, texto)
-
-    # 2. Escapa caracteres especiales de HTML en el resto del texto
     texto = html.escape(texto, quote=False)
 
-    # 3. Convierte encabezados, viñetas, negritas, cursivas, tachado y enlaces
     texto = re.sub(r"^#{1,6}\s+(.+)$", r"<b>\1</b>", texto, flags=re.MULTILINE)
     texto = re.sub(r"^[\*\-]\s+", "• ", texto, flags=re.MULTILINE)
     texto = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", texto, flags=re.DOTALL)
@@ -250,7 +312,6 @@ def markdown_a_html_telegram(texto: str) -> str:
     texto = re.sub(r"~~(.+?)~~", r"<s>\1</s>", texto)
     texto = re.sub(r"\[([^\]]+)\]\((https?://[^\)]+)\)", r'<a href="\2">\1</a>', texto)
 
-    # 4. Restaura el código protegido
     for idx, bloque in enumerate(bloques_codigo):
         texto = texto.replace(f"\x00BLOQUE{idx}\x00", bloque)
     for idx, inline in enumerate(codigos_inline):
@@ -260,7 +321,6 @@ def markdown_a_html_telegram(texto: str) -> str:
 
 
 def dividir_texto(texto: str, limite: int = 3500) -> list[str]:
-    """Divide mensajes largos por saltos de línea para no cortar etiquetas a la mitad."""
     if len(texto) <= limite:
         return [texto]
     fragmentos = []
@@ -291,7 +351,6 @@ async def enviar_telegram(chat_id: int, texto: str):
                     "parse_mode": "HTML",
                 },
             )
-            # Respaldo automático a texto plano si Telegram rechaza alguna etiqueta
             if res.status_code != 200:
                 print(f"Aviso HTML Telegram ({res.status_code}), reenviando plano: {res.text}")
                 await http.post(url, json={"chat_id": chat_id, "text": fragmento})
@@ -324,7 +383,6 @@ async def descargar_archivo(file_id: str) -> bytes | None:
 
 
 def extraer_adjunto(message: dict) -> tuple[dict, str, str] | None:
-    """Devuelve (datos_del_archivo, tipo_mime, etiqueta) o None."""
     if message.get("photo"):
         return message["photo"][-1], "image/jpeg", "imagen"
     if message.get("voice"):
@@ -340,8 +398,8 @@ def extraer_adjunto(message: dict) -> tuple[dict, str, str] | None:
 
 
 async def procesar_y_responder(chat_id: int, message: dict):
+    progreso = ProgresoTelegram(chat_id)
     try:
-        # Limpia posibles comillas o espacios si MI_CHAT_ID se pegó con formato en Render
         if MI_CHAT_ID:
             id_permitido = str(MI_CHAT_ID).strip().strip('"').strip("'")
             if str(chat_id) != id_permitido:
@@ -361,9 +419,11 @@ async def procesar_y_responder(chat_id: int, message: dict):
 
         lock = locks_chat.setdefault(chat_id, asyncio.Lock())
         async with lock:
-            estado = await leer_estado(chat_id)
+            if not adjunto and (
+                texto.startswith("/recuerda ") or texto in ("/memoria", "/reset")
+            ):
+                estado = await leer_estado(chat_id)
 
-            if not adjunto:
                 if texto.startswith("/recuerda "):
                     nuevo_dato = texto.replace("/recuerda ", "", 1).strip()
                     if nuevo_dato:
@@ -390,6 +450,9 @@ async def procesar_y_responder(chat_id: int, message: dict):
                     return
 
             await marcar_escribiendo(chat_id)
+            await progreso.actualizar("🧠 Leyendo tu memoria y contexto...")
+            estado = await leer_estado(chat_id)
+
             contenido = texto
             texto_historial = texto
 
@@ -398,6 +461,8 @@ async def procesar_y_responder(chat_id: int, message: dict):
                 if (archivo.get("file_size") or 0) > MAX_BYTES:
                     await enviar_telegram(chat_id, "El archivo supera los 20 MB.")
                     return
+
+                await progreso.actualizar(f"📥 Descargando {etiqueta}...")
                 datos = await descargar_archivo(archivo["file_id"])
                 if datos is None:
                     await enviar_telegram(chat_id, "No he podido descargar el archivo.")
@@ -405,24 +470,41 @@ async def procesar_y_responder(chat_id: int, message: dict):
 
                 if etiqueta == "imagen":
                     instruccion = texto or "Describe esta imagen y ayúdame con lo que aparezca."
+                    await progreso.actualizar("👀 Analizando la imagen...")
                 else:
                     instruccion = texto or "Escucha este audio y responde a lo que digo."
+                    await progreso.actualizar("🎧 Escuchando y procesando el audio...")
 
                 contenido = [types.Part.from_bytes(data=datos, mime_type=mime), instruccion]
                 texto_historial = f"[{etiqueta} enviada] {instruccion}"
+            else:
+                await progreso.actualizar("💭 Pensando respuesta...")
+
+            loop = asyncio.get_running_loop()
+
+            def avisar_desde_hilo(texto_estado: str):
+                asyncio.run_coroutine_threadsafe(progreso.actualizar(texto_estado), loop)
 
             respuesta_ia = await asyncio.to_thread(
-                generar_respuesta_ia, contenido, texto_historial, estado
+                generar_respuesta_ia,
+                contenido,
+                texto_historial,
+                estado,
+                avisar_desde_hilo,
             )
             await guardar_estado(chat_id, estado)
+            await progreso.limpiar()
             await enviar_telegram(chat_id, respuesta_ia)
 
     except Exception as e:
         print(f"Error procesando mensaje:\n{traceback.format_exc()}")
+        await progreso.limpiar()
         await enviar_telegram(
             chat_id,
             f"Ocurrió un fallo interno ({type(e).__name__}). Vuelve a intentarlo.",
         )
+    finally:
+        await progreso.limpiar()
 
 
 @app.get("/")
