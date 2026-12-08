@@ -1,0 +1,124 @@
+import asyncio
+import traceback
+from google.genai import types
+
+from app.ai import generar_respuesta_ia
+from app.config import MAX_BYTES, MI_CHAT_ID
+from app.memory import guardar_estado, leer_estado
+from app.telegram import (
+    ProgresoTelegram,
+    descargar_archivo,
+    enviar_telegram,
+    extraer_adjunto,
+    marcar_escribiendo,
+)
+
+locks_chat: dict[int, asyncio.Lock] = {}
+
+
+async def procesar_y_responder(chat_id: int, message: dict):
+    progreso = ProgresoTelegram(chat_id)
+    try:
+        if MI_CHAT_ID and str(chat_id) != MI_CHAT_ID:
+            print(f"Mensaje ignorado de chat_id no autorizado: {chat_id}")
+            return
+
+        texto = (message.get("text") or message.get("caption") or "").strip()
+        adjunto = extraer_adjunto(message)
+
+        if not texto and not adjunto:
+            await enviar_telegram(chat_id, "Solo entiendo texto, imágenes y audio.")
+            return
+
+        if texto == "/mi_id":
+            await enviar_telegram(chat_id, f"Tu chat_id es: {chat_id}")
+            return
+
+        lock = locks_chat.setdefault(chat_id, asyncio.Lock())
+        async with lock:
+            if not adjunto and (
+                texto.startswith("/recuerda ") or texto in ("/memoria", "/reset")
+            ):
+                estado = await leer_estado(chat_id)
+
+                if texto.startswith("/recuerda "):
+                    nuevo_dato = texto.replace("/recuerda ", "", 1).strip()
+                    if nuevo_dato:
+                        estado["recuerdos"].append(nuevo_dato)
+                        await guardar_estado(chat_id, estado)
+                        await enviar_telegram(chat_id, f"Guardado en mi memoria: {nuevo_dato}")
+                    return
+
+                if texto == "/memoria":
+                    if not estado["recuerdos"]:
+                        await enviar_telegram(chat_id, "No tienes recuerdos dinámicos guardados todavía.")
+                    else:
+                        lista = "\n".join(f"• {r}" for r in estado["recuerdos"])
+                        await enviar_telegram(chat_id, f"Esto es lo que recuerdo:\n{lista}")
+                    return
+
+                if texto == "/reset":
+                    estado["historial"] = []
+                    await guardar_estado(chat_id, estado)
+                    await enviar_telegram(
+                        chat_id,
+                        "Historial de conversación reiniciado (tu perfil y recuerdos siguen intactos).",
+                    )
+                    return
+
+            await marcar_escribiendo(chat_id)
+            await progreso.actualizar("🧠 Leyendo tu memoria y contexto...")
+            estado = await leer_estado(chat_id)
+
+            contenido = texto
+            texto_historial = texto
+
+            if adjunto:
+                archivo, mime, etiqueta = adjunto
+                if (archivo.get("file_size") or 0) > MAX_BYTES:
+                    await enviar_telegram(chat_id, "El archivo supera los 20 MB.")
+                    return
+
+                await progreso.actualizar(f"📥 Descargando {etiqueta}...")
+                datos = await descargar_archivo(archivo["file_id"])
+                if datos is None:
+                    await enviar_telegram(chat_id, "No he podido descargar el archivo.")
+                    return
+
+                if etiqueta == "imagen":
+                    instruccion = texto or "Describe esta imagen y ayúdame con lo que aparezca."
+                    await progreso.actualizar("👀 Analizando la imagen...")
+                else:
+                    instruccion = texto or "Escucha este audio y responde a lo que digo."
+                    await progreso.actualizar("🎧 Escuchando y procesando el audio...")
+
+                contenido = [types.Part.from_bytes(data=datos, mime_type=mime), instruccion]
+                texto_historial = f"[{etiqueta} enviada] {instruccion}"
+            else:
+                await progreso.actualizar("💭 Pensando respuesta...")
+
+            loop = asyncio.get_running_loop()
+
+            def avisar_desde_hilo(texto_estado: str):
+                asyncio.run_coroutine_threadsafe(progreso.actualizar(texto_estado), loop)
+
+            respuesta_ia = await asyncio.to_thread(
+                generar_respuesta_ia,
+                contenido,
+                texto_historial,
+                estado,
+                avisar_desde_hilo,
+            )
+            await guardar_estado(chat_id, estado)
+            await progreso.limpiar()
+            await enviar_telegram(chat_id, respuesta_ia)
+
+    except Exception as e:
+        print(f"Error procesando mensaje:\n{traceback.format_exc()}")
+        await progreso.limpiar()
+        await enviar_telegram(
+            chat_id,
+            f"Ocurrió un fallo interno ({type(e).__name__}). Vuelve a intentarlo.",
+        )
+    finally:
+        await progreso.limpiar()
