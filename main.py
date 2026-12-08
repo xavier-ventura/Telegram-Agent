@@ -1,5 +1,7 @@
+import asyncio
 import json
 import os
+
 import httpx
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, FastAPI, Request
@@ -32,6 +34,9 @@ MODELOS = [
     "gemini-3.7-flash",
     "gemini-4-argon",
 ]
+
+# Límite de descarga de la API de bots de Telegram
+MAX_BYTES = 20 * 1024 * 1024
 
 # Respaldo en RAM si no se configura Upstash Redis
 memoria_ram: dict[int, dict] = {}
@@ -82,7 +87,9 @@ def construir_config_ia(recuerdos: list[str]) -> types.GenerateContentConfig:
     return types.GenerateContentConfig(system_instruction=instrucciones)
 
 
-def generar_respuesta_ia(mensaje: str, estado: dict) -> str:
+def generar_respuesta_ia(contenido, texto_historial: str, estado: dict) -> str:
+    """contenido: lo que se envía al modelo (texto o lista con archivo + texto).
+    texto_historial: versión en texto que se guarda en el historial."""
     historial_sdk = [
         types.Content(
             role=turno["role"],
@@ -94,27 +101,27 @@ def generar_respuesta_ia(mensaje: str, estado: dict) -> str:
 
     for modelo in MODELOS:
         try:
-            chat = client.chats.create(
-                model=modelo,
-                config=config,
-                history=historial_sdk,
-            )
-            respuesta = chat.send_message(mensaje)
-            estado["historial"].append({"role": "user", "text": mensaje})
+            chat = client.chats.create(model=modelo, config=config, history=historial_sdk)
+            respuesta = chat.send_message(contenido)
+            if not respuesta.text:
+                raise ValueError("respuesta vacía")
+            estado["historial"].append({"role": "user", "text": texto_historial})
             estado["historial"].append({"role": "model", "text": respuesta.text})
             return respuesta.text
         except Exception as e:
             print(f"Fallo con {modelo}: {e}")
 
-    return "Tengo mucha demanda en este momento; escríbeme de nuevo en unos segundos."
+    return "No he podido procesarlo ahora; inténtalo de nuevo en unos segundos."
 
 
 async def enviar_telegram(chat_id: int, texto: str):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     async with httpx.AsyncClient(timeout=30.0) as http:
-        res = await http.post(url, json={"chat_id": chat_id, "text": texto})
-        if res.status_code != 200:
-            print(f"Error enviando a Telegram ({res.status_code}): {res.text}")
+        # Telegram admite como máximo 4096 caracteres por mensaje
+        for i in range(0, len(texto), 4000):
+            res = await http.post(url, json={"chat_id": chat_id, "text": texto[i:i + 4000]})
+            if res.status_code != 200:
+                print(f"Error enviando a Telegram ({res.status_code}): {res.text}")
 
 
 async def marcar_escribiendo(chat_id: int):
@@ -123,13 +130,52 @@ async def marcar_escribiendo(chat_id: int):
         await http.post(url, json={"chat_id": chat_id, "action": "typing"})
 
 
-async def procesar_y_responder(chat_id: int, texto_usuario: str):
+async def descargar_archivo(file_id: str) -> bytes | None:
+    async with httpx.AsyncClient(timeout=60.0) as http:
+        res = await http.get(
+            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getFile",
+            params={"file_id": file_id},
+        )
+        ruta = res.json().get("result", {}).get("file_path")
+        if not ruta:
+            print(f"getFile falló ({res.status_code})")
+            return None
+        archivo = await http.get(f"https://api.telegram.org/file/bot{TELEGRAM_TOKEN}/{ruta}")
+        if archivo.status_code != 200:
+            print(f"Descarga falló ({archivo.status_code})")
+            return None
+        return archivo.content
+
+
+def extraer_adjunto(message: dict) -> tuple[dict, str, str] | None:
+    """Devuelve (datos_del_archivo, tipo_mime, etiqueta) o None."""
+    if "photo" in message:
+        # Telegram manda varios tamaños; el último es el más grande
+        return message["photo"][-1], "image/jpeg", "imagen"
+    if "voice" in message:
+        voz = message["voice"]
+        return voz, voz.get("mime_type", "audio/ogg"), "nota de voz"
+    if "audio" in message:
+        audio = message["audio"]
+        return audio, audio.get("mime_type", "audio/mpeg"), "audio"
+    doc = message.get("document", {})
+    if doc.get("mime_type") in ("image/jpeg", "image/png", "image/webp"):
+        return doc, doc["mime_type"], "imagen"
+    return None
+
+
+async def procesar_y_responder(chat_id: int, message: dict):
     try:
         # Si configuraste MI_CHAT_ID en Render, ignora mensajes de desconocidos
         if MI_CHAT_ID and str(chat_id) != str(MI_CHAT_ID).strip():
             return
 
-        texto = texto_usuario.strip()
+        texto = (message.get("text") or message.get("caption") or "").strip()
+        adjunto = extraer_adjunto(message)
+
+        if not texto and not adjunto:
+            await enviar_telegram(chat_id, "Solo entiendo texto, imágenes y audio.")
+            return
 
         if texto == "/mi_id":
             await enviar_telegram(chat_id, f"Tu chat_id es: {chat_id}")
@@ -137,35 +183,60 @@ async def procesar_y_responder(chat_id: int, texto_usuario: str):
 
         estado = await leer_estado(chat_id)
 
-        if texto.startswith("/recuerda "):
-            nuevo_dato = texto.replace("/recuerda ", "", 1).strip()
-            if nuevo_dato:
-                estado["recuerdos"].append(nuevo_dato)
+        if not adjunto:
+            if texto.startswith("/recuerda "):
+                nuevo_dato = texto.replace("/recuerda ", "", 1).strip()
+                if nuevo_dato:
+                    estado["recuerdos"].append(nuevo_dato)
+                    await guardar_estado(chat_id, estado)
+                    await enviar_telegram(chat_id, f"Guardado en mi memoria: {nuevo_dato}")
+                return
+
+            if texto == "/memoria":
+                if not estado["recuerdos"]:
+                    await enviar_telegram(chat_id, "No tienes recuerdos dinámicos guardados todavía.")
+                else:
+                    lista = "\n".join(f"• {r}" for r in estado["recuerdos"])
+                    await enviar_telegram(chat_id, f"Esto es lo que recuerdo:\n{lista}")
+                return
+
+            if texto == "/reset":
+                estado["historial"] = []
                 await guardar_estado(chat_id, estado)
-                await enviar_telegram(chat_id, f"Guardado en mi memoria: {nuevo_dato}")
-            return
-
-        if texto == "/memoria":
-            if not estado["recuerdos"]:
-                await enviar_telegram(chat_id, "No tienes recuerdos dinámicos guardados todavía.")
-            else:
-                lista = "\n".join(f"• {r}" for r in estado["recuerdos"])
-                await enviar_telegram(chat_id, f"Esto es lo que recuerdo:\n{lista}")
-            return
-
-        if texto == "/reset":
-            estado["historial"] = []
-            await guardar_estado(chat_id, estado)
-            await enviar_telegram(chat_id, "Historial de conversación reiniciado (tu perfil y recuerdos siguen intactos).")
-            return
+                await enviar_telegram(chat_id, "Historial de conversación reiniciado (tu perfil y recuerdos siguen intactos).")
+                return
 
         await marcar_escribiendo(chat_id)
-        respuesta_ia = generar_respuesta_ia(texto, estado)
+        contenido = texto
+        texto_historial = texto
+
+        if adjunto:
+            archivo, mime, etiqueta = adjunto
+            if archivo.get("file_size", 0) > MAX_BYTES:
+                await enviar_telegram(chat_id, "El archivo supera los 20 MB.")
+                return
+            datos = await descargar_archivo(archivo["file_id"])
+            if datos is None:
+                await enviar_telegram(chat_id, "No he podido descargar el archivo.")
+                return
+
+            if etiqueta == "imagen":
+                instruccion = texto or "Describe esta imagen y ayúdame con lo que aparezca."
+            else:
+                instruccion = texto or "Escucha este audio y responde a lo que digo."
+
+            contenido = [types.Part.from_bytes(data=datos, mime_type=mime), instruccion]
+            texto_historial = f"[{etiqueta} enviada] {instruccion}"
+
+        # En un hilo aparte para no bloquear el servidor mientras responde la IA
+        respuesta_ia = await asyncio.to_thread(
+            generar_respuesta_ia, contenido, texto_historial, estado
+        )
         await guardar_estado(chat_id, estado)
         await enviar_telegram(chat_id, respuesta_ia)
 
     except Exception as e:
-        print(f"Error procesando mensaje: {e}")
+        print(f"Error procesando mensaje: {type(e).__name__}")
 
 
 @app.get("/")
@@ -177,8 +248,6 @@ async def estado():
 async def recibir_mensaje(request: Request, background_tasks: BackgroundTasks):
     data = await request.json()
     message = data.get("message")
-    if message and "text" in message:
-        chat_id = message["chat"]["id"]
-        texto_usuario = message["text"]
-        background_tasks.add_task(procesar_y_responder, chat_id, texto_usuario)
+    if message:
+        background_tasks.add_task(procesar_y_responder, message["chat"]["id"], message)
     return {"ok": True}
