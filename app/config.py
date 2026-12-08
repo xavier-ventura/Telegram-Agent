@@ -29,10 +29,18 @@ API_KEYS = [
 if not API_KEYS:
     raise RuntimeError("Falta configurar GEMINI_API_KEY en las variables de entorno.")
 
+GROQ_API_KEY = (os.getenv("GROQ_API_KEY") or "").strip() or None
+
 MODELOS = [
     "gemini-3.6-flash",
     "gemini-3.8-flash",
     "gemini-4-hydrogen",
+]
+
+MODELOS_GROQ = [
+    "openai/gpt-oss-120b",
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-20b",
 ]
 
 MAX_BYTES = 20 * 1024 * 1024
