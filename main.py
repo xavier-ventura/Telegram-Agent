@@ -94,11 +94,13 @@ MESES = (
 
 
 def consultar_tiempo(ciudad: str) -> str:
-    """Consulta la temperatura y el tiempo meteorológico actual en una ciudad."""
+    """Consulta la temperatura y el tiempo meteorológico actual en una ciudad.
+    Pasa solo el nombre de la ciudad sin país (ejemplo: 'Valencia', 'Madrid')."""
     try:
+        nombre_limpio = ciudad.split(",")[0].strip()
         geo = httpx.get(
             "https://geocoding-api.open-meteo.com/v1/search",
-            params={"name": ciudad, "count": 1, "language": "es", "format": "json"},
+            params={"name": nombre_limpio, "count": 1, "language": "es", "format": "json"},
             timeout=10.0,
         ).json()
         resultados = geo.get("results")
@@ -167,22 +169,24 @@ def generar_respuesta_ia(contenido, texto_historial: str, estado: dict) -> str:
         for turno in estado["historial"]
     ]
 
-    for modelo in MODELOS:
-        for usar_herramientas in (True, False):
-            try:
-                config = construir_config_ia(
-                    estado["recuerdos"], usar_herramientas=usar_herramientas
-                )
-                chat = client.chats.create(model=modelo, config=config, history=historial_sdk)
-                respuesta = chat.send_message(contenido)
-                texto_salida = (respuesta.text or "").strip()
-                if not texto_salida:
-                    raise ValueError("respuesta vacía")
-                estado["historial"].append({"role": "user", "text": texto_historial})
-                estado["historial"].append({"role": "model", "text": texto_salida})
-                return texto_salida
-            except Exception as e:
-                print(f"Fallo con {modelo} (tools={usar_herramientas}): {e}")
+    # Prueba primero TODOS los modelos con herramientas antes de caer al modo sin herramientas
+    intentos = [(m, True) for m in MODELOS] + [(m, False) for m in MODELOS]
+
+    for modelo, usar_herramientas in intentos:
+        try:
+            config = construir_config_ia(
+                estado["recuerdos"], usar_herramientas=usar_herramientas
+            )
+            chat = client.chats.create(model=modelo, config=config, history=historial_sdk)
+            respuesta = chat.send_message(contenido)
+            texto_salida = (respuesta.text or "").strip()
+            if not texto_salida:
+                raise ValueError("respuesta vacía")
+            estado["historial"].append({"role": "user", "text": texto_historial})
+            estado["historial"].append({"role": "model", "text": texto_salida})
+            return texto_salida
+        except Exception as e:
+            print(f"Fallo con {modelo} (tools={usar_herramientas}): {e}")
 
     return "No he podido procesarlo ahora; inténtalo de nuevo en unos segundos."
 
