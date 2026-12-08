@@ -4,6 +4,7 @@ import os
 import traceback
 from datetime import datetime
 from zoneinfo import ZoneInfo
+import time
 
 import httpx
 from dotenv import load_dotenv
@@ -23,7 +24,23 @@ MI_CHAT_ID = os.getenv("MI_CHAT_ID")  # Opcional: restringe el bot solo a tu usu
 REDIS_URL = os.getenv("UPSTASH_REDIS_REST_URL")
 REDIS_TOKEN = os.getenv("UPSTASH_REDIS_REST_TOKEN")
 
-client = genai.Client(api_key=GEMINI_API_KEY)
+API_KEYS = [
+    k.strip()
+    for k in (
+        os.getenv("GEMINI_API_KEY"),
+        os.getenv("GEMINI_API_KEY_2"),
+        os.getenv("GEMINI_API_KEY_3"),
+    )
+    if k and k.strip()
+]
+
+if not API_KEYS:
+    raise RuntimeError("Falta configurar GEMINI_API_KEY en las variables de entorno.")
+
+CLIENTES = [genai.Client(api_key=k) for k in API_KEYS]
+
+# Pausa temporalmente cada combinación (indice_clave, modelo) tras un error 429
+enfriamiento_cuota: dict[tuple[int, str], float] = {}
 
 PERFIL_USUARIO = os.getenv(
     "PERFIL_USUARIO",
@@ -166,24 +183,36 @@ def generar_respuesta_ia(contenido, texto_historial: str, estado: dict) -> str:
         for turno in estado["historial"]
     ]
 
-    # Prueba primero TODOS los modelos con herramientas antes de caer al modo sin herramientas
-    intentos = [(m, True) for m in MODELOS] + [(m, False) for m in MODELOS]
+    ahora = time.monotonic()
 
-    for modelo, usar_herramientas in intentos:
-        try:
-            config = construir_config_ia(
-                estado["recuerdos"], usar_herramientas=usar_herramientas
-            )
-            chat = client.chats.create(model=modelo, config=config, history=historial_sdk)
-            respuesta = chat.send_message(contenido)
-            texto_salida = (respuesta.text or "").strip()
-            if not texto_salida:
-                raise ValueError("respuesta vacía")
-            estado["historial"].append({"role": "user", "text": texto_historial})
-            estado["historial"].append({"role": "model", "text": texto_salida})
-            return texto_salida
-        except Exception as e:
-            print(f"Fallo con {modelo} (tools={usar_herramientas}): {e}")
+    # Mantiene las herramientas activas probando primero todos los modelos y claves
+    for usar_herramientas in (True, False):
+        config = construir_config_ia(
+            estado["recuerdos"], usar_herramientas=usar_herramientas
+        )
+        for modelo in MODELOS:
+            for idx, cliente in enumerate(CLIENTES):
+                if enfriamiento_cuota.get((idx, modelo), 0) > ahora:
+                    continue
+                try:
+                    chat = cliente.chats.create(
+                        model=modelo, config=config, history=historial_sdk
+                    )
+                    respuesta = chat.send_message(contenido)
+                    texto_salida = (respuesta.text or "").strip()
+                    if not texto_salida:
+                        raise ValueError("respuesta vacía")
+                    estado["historial"].append({"role": "user", "text": texto_historial})
+                    estado["historial"].append({"role": "model", "text": texto_salida})
+                    return texto_salida
+                except Exception as e:
+                    error_txt = str(e)
+                    if "429" in error_txt or "RESOURCE_EXHAUSTED" in error_txt:
+                        # Evita reintentar esa clave+modelo durante 65 s tras un límite RPM
+                        enfriamiento_cuota[(idx, modelo)] = time.monotonic() + 65
+                    print(
+                        f"Fallo con {modelo} (clave #{idx + 1}, tools={usar_herramientas}): {e}"
+                    )
 
     return "No he podido procesarlo ahora; inténtalo de nuevo en unos segundos."
 
