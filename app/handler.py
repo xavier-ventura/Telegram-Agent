@@ -3,7 +3,7 @@ import traceback
 from google.genai import types
 
 from app.ai import generar_respuesta_ia
-from app.config import MAX_BYTES, MI_CHAT_ID
+from app.config import MAX_BYTES, MI_CHAT_ID, SPOTIFY_REDIRECT_URI
 from app.memory import guardar_estado, leer_estado
 from app.telegram import (
     ProgresoTelegram,
@@ -72,6 +72,17 @@ async def procesar_y_responder(chat_id: int, message: dict):
                         chat_id,
                         "Historial de conversación reiniciado (tu perfil y recuerdos siguen intactos).",
                     )
+                    return
+
+                if texto == "/spotify":
+                    if not SPOTIFY_REDIRECT_URI:
+                        await enviar_telegram(chat_id, "Falta configurar SPOTIFY_REDIRECT_URI en Render.")
+                    else:
+                        url_login = SPOTIFY_REDIRECT_URI.replace("/spotify/callback", "/spotify/login")
+                        await enviar_telegram(
+                            chat_id,
+                            f"Pulsa aquí para vincular tu cuenta de Spotify:\n{url_login}",
+                        )
                     return
 
             tarea_typing = asyncio.create_task(mantener_escribiendo(chat_id))

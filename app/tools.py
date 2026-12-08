@@ -2,6 +2,7 @@ from collections.abc import Callable
 import time
 from urllib.parse import quote
 import httpx
+from app.spotify import buscar_y_reproducir_cancion
 
 enfriamiento_open_meteo: float = 0.0
 
@@ -103,6 +104,20 @@ def crear_herramienta_tiempo(
 
     return consultar_tiempo
 
+def crear_herramienta_spotify(
+    avisar_estado: Callable[[str], None] | None = None,
+) -> Callable[[str], str]:
+    def reproducir_spotify(consulta: str) -> str:
+        """Busca y reproduce una canción en la cuenta de Spotify del usuario.
+        Pasa el nombre de la canción y, si se conoce, el artista (ejemplo: 'Blinding Lights The Weeknd')."""
+        if avisar_estado:
+            avisar_estado(f"🎵 Poniendo '{consulta}' en Spotify...")
+        resultado = buscar_y_reproducir_cancion(consulta)
+        if avisar_estado:
+            avisar_estado("✍️ Redactando respuesta...")
+        return resultado
+
+    return reproducir_spotify
 
 def obtener_herramientas(
     avisar_estado: Callable[[str], None] | None = None,
@@ -110,4 +125,5 @@ def obtener_herramientas(
     """Devuelve todas las herramientas disponibles para pasarlas a Gemini y Groq."""
     return [
         crear_herramienta_tiempo(avisar_estado),
+        crear_herramienta_spotify(avisar_estado),
     ]

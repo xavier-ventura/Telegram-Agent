@@ -32,26 +32,26 @@ enfriamiento_cuota: dict[tuple[int, str], float] = {}
 claves_invalidas: set[int] = set()
 
 ESQUEMA_HERRAMIENTAS_GROQ = [
-    {
+   {
         "type": "function",
         "function": {
-            "name": "consultar_tiempo",
+            "name": "reproducir_spotify",
             "description": (
-                "Consulta la temperatura y el tiempo meteorológico actual en una ciudad. "
-                "Pasa solo el nombre de la ciudad sin país (ejemplo: 'Valencia', 'Madrid')."
+                "Busca y reproduce una canción en la cuenta de Spotify del usuario. "
+                "Pasa el nombre de la canción y el artista."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "ciudad": {
+                    "consulta": {
                         "type": "string",
-                        "description": "Nombre de la ciudad sin país, por ejemplo 'Valencia' o 'Madrid'.",
+                        "description": "Título de la canción y artista, por ejemplo 'DtMF Bad Bunny'.",
                     }
                 },
-                "required": ["ciudad"],
+                "required": ["consulta"],
             },
         },
-    }
+    },
 ]
 
 
