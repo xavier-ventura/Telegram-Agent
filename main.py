@@ -2,6 +2,8 @@ import asyncio
 import json
 import os
 import traceback
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import httpx
 from dotenv import load_dotenv
@@ -82,19 +84,39 @@ async def guardar_estado(chat_id: int, estado: dict):
             print(f"Aviso guardando en Redis: {type(e).__name__}: {e}")
 
 
+DIAS_SEMANA = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
+MESES = (
+    "enero", "febrero", "marzo", "abril", "mayo", "junio",
+    "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+)
+
+
 def construir_config_ia(recuerdos: list[str]) -> types.GenerateContentConfig:
+    ahora = datetime.now(ZoneInfo("Europe/Madrid"))
+    fecha_actual = (
+        f"{DIAS_SEMANA[ahora.weekday()]}, {ahora.day} de {MESES[ahora.month - 1]} "
+        f"de {ahora.year}, {ahora.strftime('%H:%M')} (hora de España)"
+    )
+
     bloque_recuerdos = ""
     if recuerdos:
         lista = "\n".join(f"- {r}" for r in recuerdos)
         bloque_recuerdos = f"\n\nRecuerdos adicionales guardados sobre el usuario:\n{lista}"
 
     instrucciones = (
-        "Eres un asistente personal útil, directo y conciso en Telegram.\n\n"
+        "Eres un asistente personal útil, directo y conciso en Telegram.\n"
+        f"Fecha y hora actual: {fecha_actual}.\n\n"
         f"Contexto fijo del usuario:\n{PERFIL_USUARIO.strip()}"
         f"{bloque_recuerdos}\n\n"
-        "Ten en cuenta este contexto de forma natural sin repetirlo innecesariamente."
+        "Reglas:\n"
+        "- Usa la búsqueda de Google cuando te pregunten por el tiempo, noticias, precios, horarios o datos actuales.\n"
+        "- Nunca inventes datos en tiempo real si no puedes verificarlos.\n"
+        "- Ten en cuenta el contexto del usuario de forma natural sin repetirlo innecesariamente."
     )
-    return types.GenerateContentConfig(system_instruction=instrucciones)
+    return types.GenerateContentConfig(
+        system_instruction=instrucciones,
+        tools=[types.Tool(google_search=types.GoogleSearch())],
+    )
 
 
 def generar_respuesta_ia(contenido, texto_historial: str, estado: dict) -> str:
