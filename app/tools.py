@@ -2,7 +2,11 @@ from collections.abc import Callable
 import time
 from urllib.parse import quote
 import httpx
-from app.spotify import buscar_y_reproducir_cancion, obtener_gustos_spotify
+from app.spotify import (
+    buscar_y_reproducir_cancion,
+    crear_playlist_con_canciones,
+    obtener_gustos_spotify,
+)
 
 enfriamiento_open_meteo: float = 0.0
 
@@ -135,6 +139,25 @@ def crear_herramienta_gustos_spotify(
 
     return consultar_gustos_spotify
 
+def crear_herramienta_playlist_spotify(
+    avisar_estado: Callable[[str], None] | None = None,
+) -> Callable[[str, list[str], str], str]:
+    def crear_playlist_spotify(
+        nombre: str,
+        canciones: list[str],
+        descripcion: str = "",
+    ) -> str:
+        """Crea una playlist real en la cuenta de Spotify del usuario con una lista de canciones.
+        Pasa un nombre para la playlist, una lista de strings con formato 'Artista - Canción' y una descripción opcional."""
+        if avisar_estado:
+            avisar_estado(f"🎶 Creando playlist '{nombre}' en Spotify...")
+        resultado = crear_playlist_con_canciones(nombre, canciones, descripcion)
+        if avisar_estado:
+            avisar_estado("✍️ Redactando respuesta...")
+        return resultado
+
+    return crear_playlist_spotify
+
 def obtener_herramientas(
     avisar_estado: Callable[[str], None] | None = None,
 ) -> list[Callable]:
@@ -143,4 +166,5 @@ def obtener_herramientas(
         crear_herramienta_tiempo(avisar_estado),
         crear_herramienta_spotify(avisar_estado),
         crear_herramienta_gustos_spotify(avisar_estado),
+        crear_herramienta_playlist_spotify(avisar_estado),
     ]

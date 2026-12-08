@@ -35,24 +35,29 @@ ESQUEMA_HERRAMIENTAS_GROQ = [
    {
         "type": "function",
         "function": {
-            "name": "consultar_gustos_spotify",
+            "name": "crear_playlist_spotify",
             "description": (
-                "Consulta los gustos musicales, artistas favoritos, géneros, canciones top "
-                "y canciones escuchadas recientemente del usuario en Spotify."
+                "Crea una playlist real en la cuenta de Spotify del usuario y añade "
+                "las canciones indicadas."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "periodo": {
+                    "nombre": {
                         "type": "string",
-                        "enum": ["short_term", "medium_term", "long_term"],
-                        "description": (
-                            "'short_term' (últimas 4 semanas), 'medium_term' (últimos 6 meses) "
-                            "o 'long_term' (todo el historial)."
-                        ),
-                    }
+                        "description": "Título de la playlist, por ejemplo 'Xavi Vibes'.",
+                    },
+                    "canciones": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Lista de canciones en formato 'Artista - Canción'.",
+                    },
+                    "descripcion": {
+                        "type": "string",
+                        "description": "Descripción breve de la playlist.",
+                    },
                 },
-                "required": [],
+                "required": ["nombre", "canciones"],
             },
         },
     },

@@ -248,3 +248,83 @@ def obtener_gustos_spotify(periodo: str = "medium_term") -> str:
         f"- Canciones top: {' | '.join(lista_tracks) or 'sin datos'}\n"
         f"- Escuchadas recientemente: {' | '.join(lista_recientes[:6]) or 'sin datos'}"
     )
+
+def crear_playlist_con_canciones(
+    nombre: str,
+    canciones: list[str],
+    descripcion: str = "",
+) -> str:
+    """Crea una playlist privada en la cuenta de Spotify del usuario y añade las canciones buscadas."""
+    token = obtener_access_token()
+    if not token:
+        return (
+            "Spotify no está vinculado. El usuario debe enviar /spotify en Telegram "
+            "y abrir el enlace de autorización."
+        )
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    }
+
+    # 1. Crear la playlist vacía en la cuenta del usuario
+    res_crear = httpx.post(
+        "https://api.spotify.com/v1/me/playlists",
+        headers=headers,
+        json={
+            "name": nombre.strip() or "Mix IA",
+            "description": descripcion.strip() or "Playlist generada desde mi asistente de Telegram",
+            "public": False,
+        },
+        timeout=10.0,
+    )
+    if res_crear.status_code == 403:
+        return (
+            "Faltan permisos para crear playlists en Spotify. Envía /spotify en Telegram "
+            "y vuelve a aceptar el enlace de autorización una vez."
+        )
+    if res_crear.status_code not in (200, 201):
+        return f"Error creando la playlist ({res_crear.status_code}): {res_crear.text[:150]}"
+
+    playlist = res_crear.json()
+    playlist_id = playlist["id"]
+    url_playlist = playlist.get("external_urls", {}).get("spotify", "")
+
+    # 2. Buscar cada canción y recoger su URI
+    uris: list[str] = []
+    no_encontradas: list[str] = []
+
+    for consulta in canciones[:30]:
+        res_busqueda = httpx.get(
+            "https://api.spotify.com/v1/search",
+            params={"q": consulta, "type": "track", "limit": 1, "market": "ES"},
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=10.0,
+        )
+        if res_busqueda.status_code == 200:
+            items = res_busqueda.json().get("tracks", {}).get("items", [])
+            if items:
+                uris.append(items[0]["uri"])
+                continue
+        no_encontradas.append(consulta)
+
+    if not uris:
+        return f"Se creó la playlist '{nombre}', pero no se encontró ninguna de las canciones en Spotify."
+
+    # 3. Añadir las canciones encontradas a la playlist
+    res_add = httpx.post(
+        f"https://api.spotify.com/v1/playlists/{playlist_id}/tracks",
+        headers=headers,
+        json={"uris": uris},
+        timeout=15.0,
+    )
+    if res_add.status_code not in (200, 201):
+        return f"Playlist creada, pero falló al añadir canciones ({res_add.status_code}): {res_add.text[:150]}"
+
+    aviso_faltantes = (
+        f" (No encontradas: {', '.join(no_encontradas)})" if no_encontradas else ""
+    )
+    return (
+        f"Playlist '{nombre}' creada en Spotify con {len(uris)} canciones.{aviso_faltantes}\n"
+        f"Enlace directo: {url_playlist}"
+    )

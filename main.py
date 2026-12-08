@@ -27,7 +27,8 @@ async def spotify_login():
             "redirect_uri": SPOTIFY_REDIRECT_URI,
             "scope": (
                 "user-modify-playback-state user-read-playback-state "
-                "user-read-currently-playing user-top-read user-read-recently-played"
+                "user-read-currently-playing user-top-read user-read-recently-played "
+                "playlist-modify-private playlist-modify-public"
             ),
         }
     )
