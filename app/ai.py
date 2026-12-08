@@ -29,24 +29,85 @@ CLIENTES = [
 ]
 
 enfriamiento_cuota: dict[tuple[int, str], float] = {}
+enfriamiento_groq: dict[str, float] = {}
 claves_invalidas: set[int] = set()
 
 ESQUEMA_HERRAMIENTAS_GROQ = [
-  {
+    {
         "type": "function",
         "function": {
-            "name": "poner_playlist_spotify",
-            "description": (
-                "Reproduce una playlist completa en la cuenta de Spotify del usuario "
-                "usando su nombre, enlace o URI."
-            ),
+            "name": "consultar_tiempo",
+            "description": "Consulta el tiempo meteorológico actual en una ciudad (solo nombre, sin país).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "consulta": {
+                    "ciudad": {"type": "string", "description": "Ciudad, ej. 'Valencia'."}
+                },
+                "required": ["ciudad"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "reproducir_spotify",
+            "description": "Busca y reproduce una canción en Spotify.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "consulta": {"type": "string", "description": "Canción y artista."}
+                },
+                "required": ["consulta"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "consultar_gustos_spotify",
+            "description": "Consulta artistas top, géneros, canciones top e historial reciente en Spotify.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "periodo": {
                         "type": "string",
-                        "description": "Nombre de la playlist (ej. 'Xavi Vibes') o su URL/URI de Spotify.",
+                        "enum": ["short_term", "medium_term", "long_term"],
+                        "description": "short_term (1 mes), medium_term (6 meses) o long_term.",
                     }
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "crear_playlist_spotify",
+            "description": "Crea una playlist en Spotify y añade las canciones indicadas.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "nombre": {"type": "string", "description": "Nombre de la playlist."},
+                    "canciones": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Lista en formato 'Artista - Canción'.",
+                    },
+                    "descripcion": {"type": "string", "description": "Descripción breve."},
+                },
+                "required": ["nombre", "canciones"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "poner_playlist_spotify",
+            "description": "Reproduce una playlist completa en Spotify por nombre, enlace o URI.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "consulta": {"type": "string", "description": "Nombre, URL o URI de la playlist."}
                 },
                 "required": ["consulta"],
             },
@@ -73,18 +134,24 @@ def construir_instrucciones(recuerdos: list[str]) -> str:
         f"Contexto fijo del usuario:\n{PERFIL_USUARIO.strip()}"
         f"{bloque_recuerdos}\n\n"
         "Reglas:\n"
-        "- Usa las herramientas disponibles cuando necesites consultar datos externos o en tiempo real.\n"
-        "- Nunca inventes datos en tiempo real.\n"
+        "- Usa las herramientas disponibles cuando necesites consultar datos externos o actuar en servicios conectados.\n"
+        "- Nunca inventes datos en tiempo real ni enlaces (URLs) de Spotify.\n"
         "- No uses tablas Markdown (usa listas con viñetas en su lugar).\n"
-        "- Ten en cuenta el contexto del usuario de forma natural sin repetirlo innecesariamente.\n"
-        "- Nunca inventes enlaces (URLs) de Spotify ni digas que no puedes reproducir música: "
-        "usa siempre reproducir_spotify para canciones o poner_playlist_spotify para playlists.\n"
+        "- Ten en cuenta el contexto del usuario de forma natural sin repetirlo innecesariamente."
     )
 
 
 def limpiar_pensamiento(texto: str) -> str:
     """Elimina bloques <think>...</think> si un modelo de razonamiento los devuelve."""
     return re.sub(r"<think>.*?</think>", "", texto, flags=re.DOTALL).strip()
+
+
+def es_respuesta_invalida(texto: str) -> bool:
+    """Detecta respuestas vacías o descartes internos de modelos especializados."""
+    if not texto:
+        return True
+    inicio = texto.lstrip().lower()
+    return inicio.startswith(("[descartando", "[discarding", "[rejecting"))
 
 
 def generar_con_groq(
@@ -99,7 +166,9 @@ def generar_con_groq(
 
     instrucciones = construir_instrucciones(estado["recuerdos"])
     mensajes: list[dict] = [{"role": "system", "content": instrucciones}]
-    for turno in estado["historial"]:
+
+    # Limita a los últimos 8 turnos para no superar el límite de tokens por minuto (TPM) de Groq
+    for turno in estado["historial"][-8:]:
         rol = "assistant" if turno["role"] == "model" else "user"
         mensajes.append({"role": rol, "content": turno["text"]})
     mensajes.append({"role": "user", "content": texto_usuario})
@@ -111,6 +180,9 @@ def generar_con_groq(
     }
 
     for modelo in MODELOS_GROQ:
+        if enfriamiento_groq.get(modelo, 0) > time.monotonic():
+            continue
+
         if avisar_estado:
             avisar_estado(f"⚡ Usando respaldo Groq ({modelo.split('/')[-1]})...")
         try:
@@ -154,12 +226,16 @@ def generar_con_groq(
                 msg = res_final.json()["choices"][0]["message"]
 
             texto_salida = limpiar_pensamiento(msg.get("content") or "")
-            if not texto_salida:
-                raise ValueError("respuesta vacía de Groq")
+            if es_respuesta_invalida(texto_salida):
+                raise ValueError(f"respuesta inválida de Groq: {texto_salida[:80]}")
 
             estado["historial"].append({"role": "user", "text": texto_historial})
             estado["historial"].append({"role": "model", "text": texto_salida})
             return texto_salida
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 429:
+                enfriamiento_groq[modelo] = time.monotonic() + 60
+            print(f"Fallo con Groq ({modelo}) [{e.response.status_code}]: {e.response.text[:250]}")
         except Exception as e:
             print(f"Fallo con Groq ({modelo}): {e}")
 
@@ -204,8 +280,8 @@ def generar_respuesta_ia(
                     )
                     respuesta = chat.send_message(contenido)
                     texto_salida = (respuesta.text or "").strip()
-                    if not texto_salida:
-                        raise ValueError("respuesta vacía")
+                    if es_respuesta_invalida(texto_salida):
+                        raise ValueError(f"respuesta descartada por el modelo: {texto_salida[:80]}")
                     estado["historial"].append({"role": "user", "text": texto_historial})
                     estado["historial"].append({"role": "model", "text": texto_salida})
                     return texto_salida

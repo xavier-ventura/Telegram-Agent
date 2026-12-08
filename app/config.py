@@ -34,12 +34,17 @@ GROQ_API_KEY = (os.getenv("GROQ_API_KEY") or "").strip() or None
 MODELOS = [
     "gemini-3.6-flash",
     "gemini-3.8-flash",
-    "gemini-4-hydrogen",
 ]
 
 MODELOS_GROQ = [
-    "openai/gpt-oss-120b",
     "qwen/qwen3.8-27b",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+]
+
+MODELOS_GROQ = [
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-120b",
     "openai/gpt-oss-20b",
 ]
 
