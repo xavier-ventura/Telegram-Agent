@@ -37,7 +37,7 @@ ESQUEMA_HERRAMIENTAS_GROQ = [
         "type": "function",
         "function": {
             "name": "consultar_tiempo",
-            "description": "Consulta el tiempo meteorológico actual en una ciudad (solo nombre, sin país).",
+            "description": "Consulta el tiempo actual en una ciudad (solo nombre, sin país).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -113,8 +113,51 @@ ESQUEMA_HERRAMIENTAS_GROQ = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "controlar_spotify",
+            "description": "Pausa, reanuda o pasa de canción en Spotify.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "accion": {
+                        "type": "string",
+                        "enum": ["pausar", "reanudar", "siguiente", "anterior"],
+                        "description": "Acción de control sobre el reproductor activo.",
+                    }
+                },
+                "required": ["accion"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "anadir_cola_spotify",
+            "description": "Añade una canción a la cola de reproducción de Spotify.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "consulta": {"type": "string", "description": "Canción y artista."}
+                },
+                "required": ["consulta"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "que_suena_spotify",
+            "description": "Consulta qué canción está sonando ahora mismo en Spotify.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+            },
+        },
+    },
 ]
-
 
 def construir_instrucciones(recuerdos: list[str]) -> str:
     ahora = datetime.now(ZoneInfo("Europe/Madrid"))

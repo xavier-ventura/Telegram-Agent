@@ -2,11 +2,15 @@ from collections.abc import Callable
 import time
 from urllib.parse import quote
 import httpx
+
 from app.spotify import (
+    anadir_cancion_cola_spotify,
     buscar_y_reproducir_cancion,
+    controlar_reproduccion_spotify,
     crear_playlist_con_canciones,
     obtener_gustos_spotify,
     reproducir_playlist_spotify,
+    ver_reproduccion_actual_spotify,
 )
 
 enfriamiento_open_meteo: float = 0.0
@@ -37,7 +41,6 @@ def crear_herramienta_tiempo(
         geo = geo_res.json()
         resultados = geo.get("results")
         if not resultados:
-            print(f"Open-Meteo geocoding sin resultados ({geo_res.status_code}): {geo}")
             return None
 
         lugar = resultados[0]
@@ -59,7 +62,6 @@ def crear_herramienta_tiempo(
 
         clima = clima_res.json().get("current")
         if not clima:
-            print(f"Open-Meteo forecast vacío ({clima_res.status_code}): {clima_res.text[:200]}")
             return None
 
         return (
@@ -76,7 +78,6 @@ def crear_herramienta_tiempo(
             timeout=10.0,
         )
         if res.status_code != 200:
-            print(f"wttr.in falló ({res.status_code}): {res.text[:200]}")
             return None
         actual = (res.json().get("current_condition") or [{}])[0]
         if not actual:
@@ -109,6 +110,7 @@ def crear_herramienta_tiempo(
 
     return consultar_tiempo
 
+
 def crear_herramienta_spotify(
     avisar_estado: Callable[[str], None] | None = None,
 ) -> Callable[[str], str]:
@@ -124,12 +126,12 @@ def crear_herramienta_spotify(
 
     return reproducir_spotify
 
+
 def crear_herramienta_gustos_spotify(
     avisar_estado: Callable[[str], None] | None = None,
 ) -> Callable[[str], str]:
     def consultar_gustos_spotify(periodo: str = "medium_term") -> str:
         """Consulta los gustos musicales, artistas favoritos, géneros, canciones top y escuchas recientes del usuario en Spotify.
-        Usa esta herramienta antes de recomendar música, analizar sus gustos o poner una canción acorde a su estilo.
         Valores válidos para periodo: 'short_term' (último mes), 'medium_term' (últimos 6 meses) o 'long_term' (histórico)."""
         if avisar_estado:
             avisar_estado("🎧 Analizando tus gustos en Spotify...")
@@ -139,6 +141,7 @@ def crear_herramienta_gustos_spotify(
         return resultado
 
     return consultar_gustos_spotify
+
 
 def crear_herramienta_playlist_spotify(
     avisar_estado: Callable[[str], None] | None = None,
@@ -159,6 +162,7 @@ def crear_herramienta_playlist_spotify(
 
     return crear_playlist_spotify
 
+
 def crear_herramienta_reproducir_playlist(
     avisar_estado: Callable[[str], None] | None = None,
 ) -> Callable[[str], str]:
@@ -175,6 +179,53 @@ def crear_herramienta_reproducir_playlist(
     return poner_playlist_spotify
 
 
+def crear_herramienta_control_spotify(
+    avisar_estado: Callable[[str], None] | None = None,
+) -> Callable[[str], str]:
+    def controlar_spotify(accion: str) -> str:
+        """Pausa, reanuda o cambia de canción en el reproductor activo de Spotify.
+        Valores válidos para accion: 'pausar', 'reanudar', 'siguiente' o 'anterior'."""
+        if avisar_estado:
+            avisar_estado(f"⏯ Ejecutando '{accion}' en Spotify...")
+        resultado = controlar_reproduccion_spotify(accion)
+        if avisar_estado:
+            avisar_estado("✍️ Redactando respuesta...")
+        return resultado
+
+    return controlar_spotify
+
+
+def crear_herramienta_cola_spotify(
+    avisar_estado: Callable[[str], None] | None = None,
+) -> Callable[[str], str]:
+    def anadir_cola_spotify(consulta: str) -> str:
+        """Busca una canción en Spotify y la añade a la cola de reproducción sin cortar la canción actual.
+        Pasa el título de la canción y el artista."""
+        if avisar_estado:
+            avisar_estado(f"➕ Añadiendo '{consulta}' a la cola...")
+        resultado = anadir_cancion_cola_spotify(consulta)
+        if avisar_estado:
+            avisar_estado("✍️ Redactando respuesta...")
+        return resultado
+
+    return anadir_cola_spotify
+
+
+def crear_herramienta_actual_spotify(
+    avisar_estado: Callable[[str], None] | None = None,
+) -> Callable[[], str]:
+    def que_suena_spotify() -> str:
+        """Consulta qué canción está sonando ahora mismo en Spotify, el artista, el tiempo y el dispositivo."""
+        if avisar_estado:
+            avisar_estado("📻 Mirando qué suena en Spotify...")
+        resultado = ver_reproduccion_actual_spotify()
+        if avisar_estado:
+            avisar_estado("✍️ Redactando respuesta...")
+        return resultado
+
+    return que_suena_spotify
+
+
 def obtener_herramientas(
     avisar_estado: Callable[[str], None] | None = None,
 ) -> list[Callable]:
@@ -185,4 +236,7 @@ def obtener_herramientas(
         crear_herramienta_gustos_spotify(avisar_estado),
         crear_herramienta_playlist_spotify(avisar_estado),
         crear_herramienta_reproducir_playlist(avisar_estado),
+        crear_herramienta_control_spotify(avisar_estado),
+        crear_herramienta_cola_spotify(avisar_estado),
+        crear_herramienta_actual_spotify(avisar_estado),
     ]

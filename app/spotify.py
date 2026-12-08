@@ -106,6 +106,34 @@ def obtener_access_token() -> str | None:
     return tokens["access_token"]
 
 
+def _obtener_params_dispositivo(headers: dict) -> tuple[dict, str | None]:
+    """Localiza un dispositivo activo o disponible en Spotify para dirigir la reproducción."""
+    res_disp = httpx.get(
+        "https://api.spotify.com/v1/me/player/devices",
+        headers=headers,
+        timeout=10.0,
+    )
+    if res_disp.status_code != 200:
+        return {}, None
+
+    dispositivos = res_disp.json().get("devices", [])
+    if not dispositivos:
+        return {}, (
+            "No hay ningún dispositivo de Spotify abierto. "
+            "Abre Spotify en el móvil o en el ordenador y vuelve a pedírmelo."
+        )
+
+    activo = next((d for d in dispositivos if d.get("is_active")), dispositivos[0])
+    return {"device_id": activo["id"]}, None
+
+
+def _formatear_ms(ms: int | None) -> str:
+    if not ms or ms < 0:
+        return "0:00"
+    segundos = ms // 1000
+    return f"{segundos // 60}:{segundos % 60:02d}"
+
+
 def buscar_y_reproducir_cancion(consulta: str) -> str:
     """Busca una canción en Spotify y lanza su reproducción en el dispositivo activo."""
     token = obtener_access_token()
@@ -117,7 +145,6 @@ def buscar_y_reproducir_cancion(consulta: str) -> str:
 
     headers = {"Authorization": f"Bearer {token}"}
 
-    # 1. Buscar la canción
     res_busqueda = httpx.get(
         "https://api.spotify.com/v1/search",
         params={"q": consulta, "type": "track", "limit": 1, "market": "ES"},
@@ -136,24 +163,10 @@ def buscar_y_reproducir_cancion(consulta: str) -> str:
     nombre = cancion["name"]
     artistas = ", ".join(a["name"] for a in cancion.get("artists", []))
 
-    # 2. Comprobar dispositivos disponibles para despertar uno si está en pausa
-    params_play = {}
-    res_disp = httpx.get(
-        "https://api.spotify.com/v1/me/player/devices",
-        headers=headers,
-        timeout=10.0,
-    )
-    if res_disp.status_code == 200:
-        dispositivos = res_disp.json().get("devices", [])
-        if not dispositivos:
-            return (
-                f"Encontré '{nombre}' de {artistas}, pero no hay ningún dispositivo de Spotify abierto. "
-                "Abre Spotify en el móvil o en el ordenador y vuelve a pedírmelo."
-            )
-        activo = next((d for d in dispositivos if d.get("is_active")), dispositivos[0])
-        params_play["device_id"] = activo["id"]
+    params_play, error_disp = _obtener_params_dispositivo(headers)
+    if error_disp:
+        return f"Encontré '{nombre}' de {artistas}, pero {error_disp[0].lower()}{error_disp[1:]}"
 
-    # 3. Iniciar reproducción
     res_play = httpx.put(
         "https://api.spotify.com/v1/me/player/play",
         params=params_play,
@@ -164,15 +177,15 @@ def buscar_y_reproducir_cancion(consulta: str) -> str:
     if res_play.status_code in (200, 202, 204):
         return f"Reproduciendo en Spotify: '{nombre}' de {artistas}."
     if res_play.status_code == 403:
-        return "Spotify rechazó la reproducción (esta función de la API requiere Spotify Premium)."
+        return "Spotify rechazó la reproducción (esta función requiere Spotify Premium)."
     if res_play.status_code == 404:
-        return "No hay ningún dispositivo activo en Spotify. Abre la app de Spotify e inténtalo de nuevo."
+        return "No hay ningún dispositivo activo en Spotify. Abre la app e inténtalo de nuevo."
 
     return f"Error al reproducir en Spotify ({res_play.status_code}): {res_play.text[:150]}"
 
+
 def obtener_gustos_spotify(periodo: str = "medium_term") -> str:
-    """Lee los artistas más escuchados, géneros, canciones top e historial reciente del usuario.
-    periodo puede ser 'short_term' (últimas 4 semanas), 'medium_term' (6 meses) o 'long_term' (histórico)."""
+    """Lee los artistas más escuchados, géneros, canciones top e historial reciente del usuario."""
     token = obtener_access_token()
     if not token:
         return (
@@ -185,7 +198,6 @@ def obtener_gustos_spotify(periodo: str = "medium_term") -> str:
 
     headers = {"Authorization": f"Bearer {token}"}
 
-    # 1. Top artistas y géneros
     res_artistas = httpx.get(
         "https://api.spotify.com/v1/me/top/artists",
         params={"limit": 10, "time_range": periodo},
@@ -195,7 +207,7 @@ def obtener_gustos_spotify(periodo: str = "medium_term") -> str:
     if res_artistas.status_code == 403:
         return (
             "Faltan permisos de lectura en Spotify. Envía /spotify en Telegram y vuelve a "
-            "aceptar el enlace de autorización para activar la lectura de gustos."
+            "aceptar el enlace de autorización."
         )
     if res_artistas.status_code != 200:
         return f"Error leyendo artistas top ({res_artistas.status_code}): {res_artistas.text[:150]}"
@@ -211,7 +223,6 @@ def obtener_gustos_spotify(periodo: str = "medium_term") -> str:
         etiqueta_gen = f" ({', '.join(generos)})" if generos else ""
         lista_artistas.append(f"{a['name']}{etiqueta_gen}")
 
-    # 2. Top canciones
     res_tracks = httpx.get(
         "https://api.spotify.com/v1/me/top/tracks",
         params={"limit": 10, "time_range": periodo},
@@ -224,7 +235,6 @@ def obtener_gustos_spotify(periodo: str = "medium_term") -> str:
             arts = ", ".join(a["name"] for a in t.get("artists", []))
             lista_tracks.append(f"{t['name']} - {arts}")
 
-    # 3. Escuchadas recientemente
     res_recientes = httpx.get(
         "https://api.spotify.com/v1/me/player/recently-played",
         params={"limit": 8},
@@ -249,6 +259,7 @@ def obtener_gustos_spotify(periodo: str = "medium_term") -> str:
         f"- Escuchadas recientemente: {' | '.join(lista_recientes[:6]) or 'sin datos'}"
     )
 
+
 def crear_playlist_con_canciones(
     nombre: str,
     canciones: list[str],
@@ -267,7 +278,6 @@ def crear_playlist_con_canciones(
         "Content-Type": "application/json",
     }
 
-    # 1. Crear la playlist vacía en la cuenta del usuario
     res_crear = httpx.post(
         "https://api.spotify.com/v1/me/playlists",
         headers=headers,
@@ -279,20 +289,17 @@ def crear_playlist_con_canciones(
         timeout=10.0,
     )
     if res_crear.status_code == 403:
-        print(f"Spotify 403 creando playlist: {res_crear.text}")
         return (
             "Faltan permisos para crear playlists en Spotify. Envía /spotify en Telegram "
             "y vuelve a aceptar el enlace de autorización una vez."
         )
     if res_crear.status_code not in (200, 201):
-        print(f"Spotify error creando playlist ({res_crear.status_code}): {res_crear.text}")
         return f"Error creando la playlist ({res_crear.status_code}): {res_crear.text[:150]}"
 
     playlist = res_crear.json()
     playlist_id = playlist["id"]
     url_playlist = playlist.get("external_urls", {}).get("spotify", "")
 
-    # 2. Buscar cada canción y recoger su URI y enlace directo
     uris: list[str] = []
     encontradas_info: list[str] = []
     no_encontradas: list[str] = []
@@ -318,7 +325,6 @@ def crear_playlist_con_canciones(
     if not uris:
         return f"Se creó la playlist '{nombre}', pero no se encontró ninguna de las canciones en Spotify."
 
-    # 3. Añadir las canciones (probando /items actual y respaldo en /tracks)
     res_add = None
     for ruta in ("items", "tracks"):
         res_add = httpx.post(
@@ -329,7 +335,6 @@ def crear_playlist_con_canciones(
         )
         if res_add.status_code in (200, 201):
             break
-        print(f"Spotify fallo en /playlists/{playlist_id}/{ruta} ({res_add.status_code}): {res_add.text}")
 
     if res_add is None or res_add.status_code not in (200, 201):
         httpx.delete(
@@ -355,6 +360,7 @@ def crear_playlist_con_canciones(
         f"Canciones añadidas:\n" + "\n".join(encontradas_info) + aviso_faltantes
     )
 
+
 def reproducir_playlist_spotify(consulta: str) -> str:
     """Reproduce una playlist en Spotify a partir de su nombre, enlace o URI."""
     token = obtener_access_token()
@@ -368,14 +374,12 @@ def reproducir_playlist_spotify(consulta: str) -> str:
     playlist_id: str | None = None
     nombre_playlist = consulta.strip()
 
-    # 1. Extraer ID directo si viene un enlace o URI de Spotify
     if "open.spotify.com/playlist/" in consulta:
         parte = consulta.split("open.spotify.com/playlist/", 1)[1]
         playlist_id = parte.split("?")[0].split("/")[0].strip()
     elif "spotify:playlist:" in consulta:
         playlist_id = consulta.split("spotify:playlist:", 1)[1].split()[0].strip()
 
-    # 2. Si no hay ID directo, buscar primero en las playlists del usuario
     if not playlist_id:
         res_mias = httpx.get(
             "https://api.spotify.com/v1/me/playlists",
@@ -391,7 +395,6 @@ def reproducir_playlist_spotify(consulta: str) -> str:
                     nombre_playlist = pl["name"]
                     break
 
-    # 3. Respaldo: buscar playlists públicas en Spotify
     if not playlist_id:
         res_search = httpx.get(
             "https://api.spotify.com/v1/search",
@@ -408,24 +411,10 @@ def reproducir_playlist_spotify(consulta: str) -> str:
     if not playlist_id:
         return f"No encontré ninguna playlist llamada '{consulta}' en tu Spotify."
 
-    # 4. Localizar dispositivo disponible
-    params_play = {}
-    res_disp = httpx.get(
-        "https://api.spotify.com/v1/me/player/devices",
-        headers=headers,
-        timeout=10.0,
-    )
-    if res_disp.status_code == 200:
-        dispositivos = res_disp.json().get("devices", [])
-        if not dispositivos:
-            return (
-                f"Encontré la playlist '{nombre_playlist}', pero no hay ningún dispositivo "
-                "de Spotify abierto. Abre Spotify en el móvil o PC y vuelve a pedírmelo."
-            )
-        activo = next((d for d in dispositivos if d.get("is_active")), dispositivos[0])
-        params_play["device_id"] = activo["id"]
+    params_play, error_disp = _obtener_params_dispositivo(headers)
+    if error_disp:
+        return f"Encontré la playlist '{nombre_playlist}', pero {error_disp[0].lower()}{error_disp[1:]}"
 
-    # 5. Iniciar reproducción de la playlist completa
     res_play = httpx.put(
         "https://api.spotify.com/v1/me/player/play",
         params=params_play,
@@ -441,3 +430,163 @@ def reproducir_playlist_spotify(consulta: str) -> str:
         return "No hay ningún dispositivo activo en Spotify. Abre la app e inténtalo de nuevo."
 
     return f"Error al reproducir la playlist ({res_play.status_code}): {res_play.text[:150]}"
+
+
+def controlar_reproduccion_spotify(accion: str) -> str:
+    """Pausa, reanuda o cambia de canción en el reproductor activo de Spotify."""
+    token = obtener_access_token()
+    if not token:
+        return (
+            "Spotify no está vinculado. El usuario debe enviar /spotify en Telegram "
+            "y abrir el enlace de autorización."
+        )
+
+    headers = {"Authorization": f"Bearer {token}"}
+    accion_norm = accion.strip().lower()
+
+    params_disp, error_disp = _obtener_params_dispositivo(headers)
+    if error_disp:
+        return error_disp
+
+    if accion_norm == "pausar":
+        res = httpx.put(
+            "https://api.spotify.com/v1/me/player/pause",
+            params=params_disp,
+            headers=headers,
+            timeout=10.0,
+        )
+        mensaje_ok = "Música pausada en Spotify."
+    elif accion_norm == "reanudar":
+        res = httpx.put(
+            "https://api.spotify.com/v1/me/player/play",
+            params=params_disp,
+            headers=headers,
+            timeout=10.0,
+        )
+        mensaje_ok = "Reproducción reanudada en Spotify."
+    elif accion_norm == "siguiente":
+        res = httpx.post(
+            "https://api.spotify.com/v1/me/player/next",
+            params=params_disp,
+            headers=headers,
+            content=b"",
+            timeout=10.0,
+        )
+        mensaje_ok = "Pasando a la siguiente canción en Spotify."
+    elif accion_norm == "anterior":
+        res = httpx.post(
+            "https://api.spotify.com/v1/me/player/previous",
+            params=params_disp,
+            headers=headers,
+            content=b"",
+            timeout=10.0,
+        )
+        mensaje_ok = "Volviendo a la canción anterior en Spotify."
+    else:
+        return f"Acción '{accion}' no reconocida. Usa 'pausar', 'reanudar', 'siguiente' o 'anterior'."
+
+    if res.status_code in (200, 202, 204):
+        return mensaje_ok
+    if res.status_code == 403:
+        if accion_norm == "pausar":
+            return "La reproducción ya estaba en pausa (o la cuenta no tiene Spotify Premium)."
+        return "Spotify rechazó el control de reproducción (requiere Spotify Premium)."
+    if res.status_code == 404:
+        return "No hay ningún dispositivo activo en Spotify. Abre la app e inténtalo de nuevo."
+
+    return f"Error controlando Spotify ({res.status_code}): {res.text[:150]}"
+
+
+def anadir_cancion_cola_spotify(consulta: str) -> str:
+    """Busca una canción en Spotify y la añade a la cola de reproducción."""
+    token = obtener_access_token()
+    if not token:
+        return (
+            "Spotify no está vinculado. El usuario debe enviar /spotify en Telegram "
+            "y abrir el enlace de autorización."
+        )
+
+    headers = {"Authorization": f"Bearer {token}"}
+
+    res_busqueda = httpx.get(
+        "https://api.spotify.com/v1/search",
+        params={"q": consulta, "type": "track", "limit": 1, "market": "ES"},
+        headers=headers,
+        timeout=10.0,
+    )
+    if res_busqueda.status_code != 200:
+        return f"Error buscando en Spotify ({res_busqueda.status_code}): {res_busqueda.text[:150]}"
+
+    items = res_busqueda.json().get("tracks", {}).get("items", [])
+    if not items:
+        return f"No encontré ninguna canción en Spotify para '{consulta}'."
+
+    cancion = items[0]
+    uri = cancion["uri"]
+    nombre = cancion["name"]
+    artistas = ", ".join(a["name"] for a in cancion.get("artists", []))
+
+    params_cola, error_disp = _obtener_params_dispositivo(headers)
+    if error_disp:
+        return f"Encontré '{nombre}' de {artistas}, pero {error_disp[0].lower()}{error_disp[1:]}"
+
+    params_cola["uri"] = uri
+    res_cola = httpx.post(
+        "https://api.spotify.com/v1/me/player/queue",
+        params=params_cola,
+        headers=headers,
+        content=b"",
+        timeout=10.0,
+    )
+    if res_cola.status_code in (200, 202, 204):
+        return f"Añadida a la cola de Spotify: '{nombre}' de {artistas}."
+    if res_cola.status_code == 403:
+        return "Spotify rechazó añadir a la cola (requiere Spotify Premium)."
+    if res_cola.status_code == 404:
+        return "No hay ningún dispositivo activo en Spotify. Abre la app e inténtalo de nuevo."
+
+    return f"Error añadiendo a la cola de Spotify ({res_cola.status_code}): {res_cola.text[:150]}"
+
+
+def ver_reproduccion_actual_spotify() -> str:
+    """Consulta qué canción está sonando actualmente en Spotify y su estado."""
+    token = obtener_access_token()
+    if not token:
+        return (
+            "Spotify no está vinculado. El usuario debe enviar /spotify en Telegram "
+            "y abrir el enlace de autorización."
+        )
+
+    headers = {"Authorization": f"Bearer {token}"}
+    res = httpx.get(
+        "https://api.spotify.com/v1/me/player",
+        headers=headers,
+        timeout=10.0,
+    )
+    if res.status_code == 204:
+        return "No hay ninguna canción sonando ahora mismo en Spotify."
+    if res.status_code != 200:
+        return f"Error consultando el reproductor de Spotify ({res.status_code}): {res.text[:150]}"
+
+    data = res.json()
+    item = data.get("item")
+    if not item:
+        return "No hay ninguna pista activa en el reproductor de Spotify."
+
+    nombre = item.get("name", "Desconocida")
+    artistas = ", ".join(a["name"] for a in item.get("artists", []))
+    album = (item.get("album") or {}).get("name", "Sin álbum")
+    estado = "Reproduciendo" if data.get("is_playing") else "En pausa"
+    progreso = _formatear_ms(data.get("progress_ms"))
+    duracion = _formatear_ms(item.get("duration_ms"))
+    dispositivo = (data.get("device") or {}).get("name", "Desconocido")
+    enlace = (item.get("external_urls") or {}).get("spotify", "")
+
+    return (
+        f"Estado de Spotify ({estado}):\n"
+        f"- Canción: {nombre} — {artistas}\n"
+        f"- Álbum: {album}\n"
+        f"- Tiempo: {progreso} / {duracion}\n"
+        f"- Dispositivo: {dispositivo}\n"
+        f"- Enlace: {enlace}"
+    )
