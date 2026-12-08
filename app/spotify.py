@@ -346,9 +346,98 @@ def crear_playlist_con_canciones(
         )
 
     aviso_faltantes = (
-        f" (No encontradas: {', '.join(no_encontradas)})" if no_encontradas else ""
+        f"\nNo encontradas: {', '.join(no_encontradas)}" if no_encontradas else ""
     )
     return (
-        f"Playlist '{nombre}' creada en Spotify con {len(uris)} canciones.{aviso_faltantes}\n"
-        f"Enlace directo: {url_playlist}"
+        f"Playlist '{nombre}' creada en Spotify con {len(uris)} canciones.\n"
+        f"Enlace directo: {url_playlist}\n"
+        f"URI: spotify:playlist:{playlist_id}\n"
+        f"Canciones añadidas:\n" + "\n".join(encontradas_info) + aviso_faltantes
     )
+
+def reproducir_playlist_spotify(consulta: str) -> str:
+    """Reproduce una playlist en Spotify a partir de su nombre, enlace o URI."""
+    token = obtener_access_token()
+    if not token:
+        return (
+            "Spotify no está vinculado. El usuario debe enviar /spotify en Telegram "
+            "y abrir el enlace de autorización."
+        )
+
+    headers = {"Authorization": f"Bearer {token}"}
+    playlist_id: str | None = None
+    nombre_playlist = consulta.strip()
+
+    # 1. Extraer ID directo si viene un enlace o URI de Spotify
+    if "open.spotify.com/playlist/" in consulta:
+        parte = consulta.split("open.spotify.com/playlist/", 1)[1]
+        playlist_id = parte.split("?")[0].split("/")[0].strip()
+    elif "spotify:playlist:" in consulta:
+        playlist_id = consulta.split("spotify:playlist:", 1)[1].split()[0].strip()
+
+    # 2. Si no hay ID directo, buscar primero en las playlists del usuario
+    if not playlist_id:
+        res_mias = httpx.get(
+            "https://api.spotify.com/v1/me/playlists",
+            params={"limit": 30},
+            headers=headers,
+            timeout=10.0,
+        )
+        if res_mias.status_code == 200:
+            buscado = nombre_playlist.lower()
+            for pl in res_mias.json().get("items", []):
+                if buscado in pl.get("name", "").lower():
+                    playlist_id = pl["id"]
+                    nombre_playlist = pl["name"]
+                    break
+
+    # 3. Respaldo: buscar playlists públicas en Spotify
+    if not playlist_id:
+        res_search = httpx.get(
+            "https://api.spotify.com/v1/search",
+            params={"q": nombre_playlist, "type": "playlist", "limit": 1, "market": "ES"},
+            headers=headers,
+            timeout=10.0,
+        )
+        if res_search.status_code == 200:
+            items = [i for i in res_search.json().get("playlists", {}).get("items", []) if i]
+            if items:
+                playlist_id = items[0]["id"]
+                nombre_playlist = items[0]["name"]
+
+    if not playlist_id:
+        return f"No encontré ninguna playlist llamada '{consulta}' en tu Spotify."
+
+    # 4. Localizar dispositivo disponible
+    params_play = {}
+    res_disp = httpx.get(
+        "https://api.spotify.com/v1/me/player/devices",
+        headers=headers,
+        timeout=10.0,
+    )
+    if res_disp.status_code == 200:
+        dispositivos = res_disp.json().get("devices", [])
+        if not dispositivos:
+            return (
+                f"Encontré la playlist '{nombre_playlist}', pero no hay ningún dispositivo "
+                "de Spotify abierto. Abre Spotify en el móvil o PC y vuelve a pedírmelo."
+            )
+        activo = next((d for d in dispositivos if d.get("is_active")), dispositivos[0])
+        params_play["device_id"] = activo["id"]
+
+    # 5. Iniciar reproducción de la playlist completa
+    res_play = httpx.put(
+        "https://api.spotify.com/v1/me/player/play",
+        params=params_play,
+        headers=headers,
+        json={"context_uri": f"spotify:playlist:{playlist_id}"},
+        timeout=10.0,
+    )
+    if res_play.status_code in (200, 202, 204):
+        return f"Reproduciendo la playlist '{nombre_playlist}' en Spotify."
+    if res_play.status_code == 403:
+        return "Spotify rechazó la reproducción (requiere Spotify Premium)."
+    if res_play.status_code == 404:
+        return "No hay ningún dispositivo activo en Spotify. Abre la app e inténtalo de nuevo."
+
+    return f"Error al reproducir la playlist ({res_play.status_code}): {res_play.text[:150]}"

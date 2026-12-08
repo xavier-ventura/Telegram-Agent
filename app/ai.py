@@ -32,32 +32,23 @@ enfriamiento_cuota: dict[tuple[int, str], float] = {}
 claves_invalidas: set[int] = set()
 
 ESQUEMA_HERRAMIENTAS_GROQ = [
-   {
+  {
         "type": "function",
         "function": {
-            "name": "crear_playlist_spotify",
+            "name": "poner_playlist_spotify",
             "description": (
-                "Crea una playlist real en la cuenta de Spotify del usuario y añade "
-                "las canciones indicadas."
+                "Reproduce una playlist completa en la cuenta de Spotify del usuario "
+                "usando su nombre, enlace o URI."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "nombre": {
+                    "consulta": {
                         "type": "string",
-                        "description": "Título de la playlist, por ejemplo 'Xavi Vibes'.",
-                    },
-                    "canciones": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Lista de canciones en formato 'Artista - Canción'.",
-                    },
-                    "descripcion": {
-                        "type": "string",
-                        "description": "Descripción breve de la playlist.",
-                    },
+                        "description": "Nombre de la playlist (ej. 'Xavi Vibes') o su URL/URI de Spotify.",
+                    }
                 },
-                "required": ["nombre", "canciones"],
+                "required": ["consulta"],
             },
         },
     },
@@ -85,7 +76,9 @@ def construir_instrucciones(recuerdos: list[str]) -> str:
         "- Usa las herramientas disponibles cuando necesites consultar datos externos o en tiempo real.\n"
         "- Nunca inventes datos en tiempo real.\n"
         "- No uses tablas Markdown (usa listas con viñetas en su lugar).\n"
-        "- Ten en cuenta el contexto del usuario de forma natural sin repetirlo innecesariamente."
+        "- Ten en cuenta el contexto del usuario de forma natural sin repetirlo innecesariamente.\n"
+        "- Nunca inventes enlaces (URLs) de Spotify ni digas que no puedes reproducir música: "
+        "usa siempre reproducir_spotify para canciones o poner_playlist_spotify para playlists.\n"
     )
 
 

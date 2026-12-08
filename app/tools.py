@@ -6,6 +6,7 @@ from app.spotify import (
     buscar_y_reproducir_cancion,
     crear_playlist_con_canciones,
     obtener_gustos_spotify,
+    reproducir_playlist_spotify,
 )
 
 enfriamiento_open_meteo: float = 0.0
@@ -158,6 +159,22 @@ def crear_herramienta_playlist_spotify(
 
     return crear_playlist_spotify
 
+def crear_herramienta_reproducir_playlist(
+    avisar_estado: Callable[[str], None] | None = None,
+) -> Callable[[str], str]:
+    def poner_playlist_spotify(consulta: str) -> str:
+        """Reproduce una playlist completa en Spotify.
+        Pasa el nombre de la playlist (ejemplo: 'Xavi Vibes') o su enlace/URI de Spotify."""
+        if avisar_estado:
+            avisar_estado("🎶 Iniciando playlist en Spotify...")
+        resultado = reproducir_playlist_spotify(consulta)
+        if avisar_estado:
+            avisar_estado("✍️ Redactando respuesta...")
+        return resultado
+
+    return poner_playlist_spotify
+
+
 def obtener_herramientas(
     avisar_estado: Callable[[str], None] | None = None,
 ) -> list[Callable]:
@@ -167,4 +184,5 @@ def obtener_herramientas(
         crear_herramienta_spotify(avisar_estado),
         crear_herramienta_gustos_spotify(avisar_estado),
         crear_herramienta_playlist_spotify(avisar_estado),
+        crear_herramienta_reproducir_playlist(avisar_estado),
     ]
