@@ -5,6 +5,7 @@ from google.genai import types
 from app.ai import generar_respuesta_ia
 from app.config import MAX_BYTES, MI_CHAT_ID, SPOTIFY_REDIRECT_URI
 from app.memory import guardar_estado, leer_estado
+from app.spotify import controlar_reproduccion_spotify
 from app.telegram import (
     ProgresoTelegram,
     descargar_archivo,
@@ -14,6 +15,13 @@ from app.telegram import (
 )
 
 locks_chat: dict[int, asyncio.Lock] = {}
+
+COMANDOS_SPOTIFY = {
+    "/pausa": "pausar",
+    "/reanudar": "reanudar",
+    "/siguiente": "siguiente",
+    "/anterior": "anterior",
+}
 
 
 async def mantener_escribiendo(chat_id: int):
@@ -38,7 +46,9 @@ async def procesar_y_responder(chat_id: int, message: dict):
             await enviar_telegram(chat_id, "Solo entiendo texto, imágenes y audio.")
             return
 
-        if texto == "/mi_id":
+        comando = texto.split(maxsplit=1)[0].split("@")[0].lower() if texto.startswith("/") else ""
+
+        if comando == "/mi_id":
             await enviar_telegram(chat_id, f"Tu chat_id es: {chat_id}")
             return
 
@@ -46,9 +56,17 @@ async def procesar_y_responder(chat_id: int, message: dict):
         async with lock:
             if not adjunto and (
                 texto.startswith("/recuerda ")
-                or texto in ("/memoria", "/reset", "/spotify")
+                or comando in ("/memoria", "/reset", "/spotify")
+                or comando in COMANDOS_SPOTIFY
             ):
-                if texto == "/spotify":
+                if comando in COMANDOS_SPOTIFY:
+                    resultado = await asyncio.to_thread(
+                        controlar_reproduccion_spotify, COMANDOS_SPOTIFY[comando]
+                    )
+                    await enviar_telegram(chat_id, resultado)
+                    return
+
+                if comando == "/spotify":
                     if not SPOTIFY_REDIRECT_URI:
                         await enviar_telegram(
                             chat_id,
@@ -74,7 +92,7 @@ async def procesar_y_responder(chat_id: int, message: dict):
                         await enviar_telegram(chat_id, f"Guardado en mi memoria: {nuevo_dato}")
                     return
 
-                if texto == "/memoria":
+                if comando == "/memoria":
                     if not estado["recuerdos"]:
                         await enviar_telegram(chat_id, "No tienes recuerdos dinámicos guardados todavía.")
                     else:
@@ -82,7 +100,7 @@ async def procesar_y_responder(chat_id: int, message: dict):
                         await enviar_telegram(chat_id, f"Esto es lo que recuerdo:\n{lista}")
                     return
 
-                if texto == "/reset":
+                if comando == "/reset":
                     estado["historial"] = []
                     await guardar_estado(chat_id, estado)
                     await enviar_telegram(

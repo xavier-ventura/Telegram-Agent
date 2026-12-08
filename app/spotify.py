@@ -123,8 +123,10 @@ def _obtener_params_dispositivo(headers: dict) -> tuple[dict, str | None]:
             "Abre Spotify en el móvil o en el ordenador y vuelve a pedírmelo."
         )
 
-    activo = next((d for d in dispositivos if d.get("is_active")), dispositivos[0])
-    return {"device_id": activo["id"]}, None
+    if any(d.get("is_active") for d in dispositivos):
+        return {}, None
+
+    return {"device_id": dispositivos[0]["id"]}, None
 
 
 def _formatear_ms(ms: int | None) -> str:
@@ -453,6 +455,7 @@ def controlar_reproduccion_spotify(accion: str) -> str:
             "https://api.spotify.com/v1/me/player/pause",
             params=params_disp,
             headers=headers,
+            content=b"",
             timeout=10.0,
         )
         mensaje_ok = "Música pausada en Spotify."
@@ -461,6 +464,7 @@ def controlar_reproduccion_spotify(accion: str) -> str:
             "https://api.spotify.com/v1/me/player/play",
             params=params_disp,
             headers=headers,
+            content=b"",
             timeout=10.0,
         )
         mensaje_ok = "Reproducción reanudada en Spotify."
@@ -484,6 +488,8 @@ def controlar_reproduccion_spotify(accion: str) -> str:
         mensaje_ok = "Volviendo a la canción anterior en Spotify."
     else:
         return f"Acción '{accion}' no reconocida. Usa 'pausar', 'reanudar', 'siguiente' o 'anterior'."
+
+    print(f"Spotify control ({accion_norm}) -> HTTP {res.status_code}")
 
     if res.status_code in (200, 202, 204):
         return mensaje_ok
