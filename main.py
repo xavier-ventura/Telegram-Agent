@@ -6,6 +6,7 @@ import json
 import os
 import re
 import time
+from urllib.parse import quote
 import traceback
 from zoneinfo import ZoneInfo
 
@@ -161,45 +162,82 @@ async def guardar_estado(chat_id: int, estado: dict):
 def crear_herramienta_tiempo(
     avisar_estado: Callable[[str], None] | None = None,
 ) -> Callable[[str], str]:
+    headers = {"User-Agent": "TelegramPersonalBot/1.0"}
+
+    def consultar_open_meteo(nombre_limpio: str) -> str | None:
+        geo_res = httpx.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={"name": nombre_limpio, "count": 1, "language": "es", "format": "json"},
+            headers=headers,
+            timeout=10.0,
+        )
+        geo = geo_res.json()
+        resultados = geo.get("results")
+        if not resultados:
+            print(f"Open-Meteo geocoding sin resultados ({geo_res.status_code}): {geo}")
+            return None
+
+        lugar = resultados[0]
+        clima_res = httpx.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": lugar["latitude"],
+                "longitude": lugar["longitude"],
+                "current": "temperature_2m,apparent_temperature,precipitation,wind_speed_10m",
+                "timezone": "auto",
+            },
+            headers=headers,
+            timeout=10.0,
+        )
+        clima = clima_res.json().get("current")
+        if not clima:
+            print(f"Open-Meteo forecast vacío ({clima_res.status_code}): {clima_res.text[:200]}")
+            return None
+
+        return (
+            f"Tiempo actual en {lugar['name']} ({lugar.get('country', '')}): "
+            f"{clima.get('temperature_2m')} °C (sensación térmica {clima.get('apparent_temperature')} °C), "
+            f"precipitación {clima.get('precipitation')} mm, viento {clima.get('wind_speed_10m')} km/h."
+        )
+
+    def consultar_wttr(nombre_limpio: str) -> str | None:
+        res = httpx.get(
+            f"https://wttr.in/{quote(nombre_limpio)}",
+            params={"format": "j1", "lang": "es"},
+            headers=headers,
+            timeout=10.0,
+        )
+        if res.status_code != 200:
+            print(f"wttr.in falló ({res.status_code}): {res.text[:200]}")
+            return None
+        actual = (res.json().get("current_condition") or [{}])[0]
+        if not actual:
+            return None
+        desc_es = (actual.get("lang_es") or actual.get("weatherDesc") or [{}])[0].get("value", "")
+        return (
+            f"Tiempo actual en {nombre_limpio}: {actual.get('temp_C')} °C "
+            f"(sensación térmica {actual.get('FeelsLikeC')} °C), {desc_es}, "
+            f"precipitación {actual.get('precipMM')} mm, viento {actual.get('windspeedKmph')} km/h."
+        )
+
     def consultar_tiempo(ciudad: str) -> str:
         """Consulta la temperatura y el tiempo meteorológico actual en una ciudad.
         Pasa solo el nombre de la ciudad sin país (ejemplo: 'Valencia', 'Madrid')."""
-        try:
-            nombre_limpio = ciudad.split(",")[0].strip()
-            if avisar_estado:
-                avisar_estado(f"🌤 Consultando el tiempo en {nombre_limpio}...")
+        nombre_limpio = ciudad.split(",")[0].strip()
+        if avisar_estado:
+            avisar_estado(f"🌤 Consultando el tiempo en {nombre_limpio}...")
 
-            geo = httpx.get(
-                "https://geocoding-api.open-meteo.com/v1/search",
-                params={"name": nombre_limpio, "count": 1, "language": "es", "format": "json"},
-                timeout=10.0,
-            ).json()
-            resultados = geo.get("results")
-            if not resultados:
-                return f"No encontré coordenadas para {ciudad}."
+        for proveedor in (consultar_open_meteo, consultar_wttr):
+            try:
+                resultado = proveedor(nombre_limpio)
+                if resultado:
+                    if avisar_estado:
+                        avisar_estado("✍️ Redactando respuesta...")
+                    return resultado
+            except Exception as e:
+                print(f"Error en {proveedor.__name__}: {e}")
 
-            lugar = resultados[0]
-            clima = httpx.get(
-                "https://api.open-meteo.com/v1/forecast",
-                params={
-                    "latitude": lugar["latitude"],
-                    "longitude": lugar["longitude"],
-                    "current": "temperature_2m,apparent_temperature,precipitation,wind_speed_10m",
-                    "timezone": "auto",
-                },
-                timeout=10.0,
-            ).json().get("current", {})
-
-            if avisar_estado:
-                avisar_estado("✍️ Redactando respuesta...")
-
-            return (
-                f"Tiempo actual en {lugar['name']} ({lugar.get('country', '')}): "
-                f"{clima.get('temperature_2m')} °C (sensación térmica {clima.get('apparent_temperature')} °C), "
-                f"precipitación {clima.get('precipitation')} mm, viento {clima.get('wind_speed_10m')} km/h."
-            )
-        except Exception as e:
-            return f"Error consultando el tiempo: {e}"
+        return f"No se pudieron obtener datos meteorológicos reales para {nombre_limpio} en este momento."
 
     return consultar_tiempo
 
@@ -310,6 +348,7 @@ def markdown_a_html_telegram(texto: str) -> str:
     texto = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", texto, flags=re.DOTALL)
     texto = re.sub(r"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)", r"<i>\1</i>", texto)
     texto = re.sub(r"~~(.+?)~~", r"<s>\1</s>", texto)
+    texto = re.sub(r"(?<!~)~(?!~|\s)(.+?)(?<!\s|~)~(?!~)", r"<s>\1</s>", texto)
     texto = re.sub(r"\[([^\]]+)\]\((https?://[^\)]+)\)", r'<a href="\2">\1</a>', texto)
 
     for idx, bloque in enumerate(bloques_codigo):
