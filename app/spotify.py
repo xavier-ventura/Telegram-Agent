@@ -279,19 +279,22 @@ def crear_playlist_con_canciones(
         timeout=10.0,
     )
     if res_crear.status_code == 403:
+        print(f"Spotify 403 creando playlist: {res_crear.text}")
         return (
             "Faltan permisos para crear playlists en Spotify. Envía /spotify en Telegram "
             "y vuelve a aceptar el enlace de autorización una vez."
         )
     if res_crear.status_code not in (200, 201):
+        print(f"Spotify error creando playlist ({res_crear.status_code}): {res_crear.text}")
         return f"Error creando la playlist ({res_crear.status_code}): {res_crear.text[:150]}"
 
     playlist = res_crear.json()
     playlist_id = playlist["id"]
     url_playlist = playlist.get("external_urls", {}).get("spotify", "")
 
-    # 2. Buscar cada canción y recoger su URI
+    # 2. Buscar cada canción y recoger su URI y enlace directo
     uris: list[str] = []
+    encontradas_info: list[str] = []
     no_encontradas: list[str] = []
 
     for consulta in canciones[:30]:
@@ -304,22 +307,43 @@ def crear_playlist_con_canciones(
         if res_busqueda.status_code == 200:
             items = res_busqueda.json().get("tracks", {}).get("items", [])
             if items:
-                uris.append(items[0]["uri"])
+                track = items[0]
+                uris.append(track["uri"])
+                arts = ", ".join(a["name"] for a in track.get("artists", []))
+                link = track.get("external_urls", {}).get("spotify", "")
+                encontradas_info.append(f"- {track['name']} ({arts}): {link}")
                 continue
         no_encontradas.append(consulta)
 
     if not uris:
         return f"Se creó la playlist '{nombre}', pero no se encontró ninguna de las canciones en Spotify."
 
-    # 3. Añadir las canciones encontradas a la playlist
-    res_add = httpx.post(
-        f"https://api.spotify.com/v1/playlists/{playlist_id}/tracks",
-        headers=headers,
-        json={"uris": uris},
-        timeout=15.0,
-    )
-    if res_add.status_code not in (200, 201):
-        return f"Playlist creada, pero falló al añadir canciones ({res_add.status_code}): {res_add.text[:150]}"
+    # 3. Añadir las canciones (probando /items actual y respaldo en /tracks)
+    res_add = None
+    for ruta in ("items", "tracks"):
+        res_add = httpx.post(
+            f"https://api.spotify.com/v1/playlists/{playlist_id}/{ruta}",
+            headers=headers,
+            json={"uris": uris},
+            timeout=15.0,
+        )
+        if res_add.status_code in (200, 201):
+            break
+        print(f"Spotify fallo en /playlists/{playlist_id}/{ruta} ({res_add.status_code}): {res_add.text}")
+
+    if res_add is None or res_add.status_code not in (200, 201):
+        httpx.delete(
+            f"https://api.spotify.com/v1/playlists/{playlist_id}/followers",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=10.0,
+        )
+        detalle = res_add.text[:200] if res_add else "sin respuesta"
+        codigo = res_add.status_code if res_add else "N/A"
+        return (
+            f"Spotify creó la playlist vacía pero bloqueó añadir canciones ({codigo}: {detalle}). "
+            f"Se ha borrado la playlist vacía automáticamente. Enlaces directos encontrados:\n"
+            + "\n".join(encontradas_info)
+        )
 
     aviso_faltantes = (
         f" (No encontradas: {', '.join(no_encontradas)})" if no_encontradas else ""
