@@ -45,8 +45,25 @@ async def procesar_y_responder(chat_id: int, message: dict):
         lock = locks_chat.setdefault(chat_id, asyncio.Lock())
         async with lock:
             if not adjunto and (
-                texto.startswith("/recuerda ") or texto in ("/memoria", "/reset")
+                texto.startswith("/recuerda ")
+                or texto in ("/memoria", "/reset", "/spotify")
             ):
+                if texto == "/spotify":
+                    if not SPOTIFY_REDIRECT_URI:
+                        await enviar_telegram(
+                            chat_id,
+                            "Falta configurar SPOTIFY_REDIRECT_URI en Render.",
+                        )
+                    else:
+                        url_login = SPOTIFY_REDIRECT_URI.replace(
+                            "/spotify/callback", "/spotify/login"
+                        )
+                        await enviar_telegram(
+                            chat_id,
+                            f"Pulsa aquí para vincular tu cuenta de Spotify:\n{url_login}",
+                        )
+                    return
+
                 estado = await leer_estado(chat_id)
 
                 if texto.startswith("/recuerda "):
@@ -72,17 +89,6 @@ async def procesar_y_responder(chat_id: int, message: dict):
                         chat_id,
                         "Historial de conversación reiniciado (tu perfil y recuerdos siguen intactos).",
                     )
-                    return
-
-                if texto == "/spotify":
-                    if not SPOTIFY_REDIRECT_URI:
-                        await enviar_telegram(chat_id, "Falta configurar SPOTIFY_REDIRECT_URI en Render.")
-                    else:
-                        url_login = SPOTIFY_REDIRECT_URI.replace("/spotify/callback", "/spotify/login")
-                        await enviar_telegram(
-                            chat_id,
-                            f"Pulsa aquí para vincular tu cuenta de Spotify:\n{url_login}",
-                        )
                     return
 
             tarea_typing = asyncio.create_task(mantener_escribiendo(chat_id))
