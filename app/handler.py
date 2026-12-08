@@ -16,8 +16,16 @@ from app.telegram import (
 locks_chat: dict[int, asyncio.Lock] = {}
 
 
+async def mantener_escribiendo(chat_id: int):
+    """Renueva el estado 'escribiendo...' cada 4,5 s (Telegram lo apaga a los 5 s)."""
+    while True:
+        await marcar_escribiendo(chat_id)
+        await asyncio.sleep(4.5)
+
+
 async def procesar_y_responder(chat_id: int, message: dict):
     progreso = ProgresoTelegram(chat_id)
+    tarea_typing: asyncio.Task | None = None
     try:
         if MI_CHAT_ID and str(chat_id) != MI_CHAT_ID:
             print(f"Mensaje ignorado de chat_id no autorizado: {chat_id}")
@@ -66,7 +74,7 @@ async def procesar_y_responder(chat_id: int, message: dict):
                     )
                     return
 
-            await marcar_escribiendo(chat_id)
+            tarea_typing = asyncio.create_task(mantener_escribiendo(chat_id))
             await progreso.actualizar("🧠 Leyendo tu memoria y contexto...")
             estado = await leer_estado(chat_id)
 
@@ -102,13 +110,20 @@ async def procesar_y_responder(chat_id: int, message: dict):
             def avisar_desde_hilo(texto_estado: str):
                 asyncio.run_coroutine_threadsafe(progreso.actualizar(texto_estado), loop)
 
-            respuesta_ia = await asyncio.to_thread(
-                generar_respuesta_ia,
-                contenido,
-                texto_historial,
-                estado,
-                avisar_desde_hilo,
-            )
+            try:
+                respuesta_ia = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        generar_respuesta_ia,
+                        contenido,
+                        texto_historial,
+                        estado,
+                        avisar_desde_hilo,
+                    ),
+                    timeout=55.0,
+                )
+            except asyncio.TimeoutError:
+                respuesta_ia = "La respuesta tardó demasiado en generarse; vuelve a enviarme el mensaje."
+
             await guardar_estado(chat_id, estado)
             await progreso.limpiar()
             await enviar_telegram(chat_id, respuesta_ia)
@@ -121,4 +136,6 @@ async def procesar_y_responder(chat_id: int, message: dict):
             f"Ocurrió un fallo interno ({type(e).__name__}). Vuelve a intentarlo.",
         )
     finally:
+        if tarea_typing:
+            tarea_typing.cancel()
         await progreso.limpiar()

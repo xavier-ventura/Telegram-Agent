@@ -9,7 +9,13 @@ from google.genai import types
 from app.config import API_KEYS, DIAS_SEMANA, MESES, MODELOS, PERFIL_USUARIO
 from app.tools import obtener_herramientas
 
-CLIENTES = [genai.Client(api_key=k) for k in API_KEYS]
+CLIENTES = [
+    genai.Client(
+        api_key=k,
+        http_options=types.HttpOptions(timeout=25_000),  # Máximo 25 s por intento
+    )
+    for k in API_KEYS
+]
 
 enfriamiento_cuota: dict[tuple[int, str], float] = {}
 claves_invalidas: set[int] = set()
@@ -61,8 +67,8 @@ def generar_respuesta_ia(
         for turno in estado["historial"]
     ]
 
-    ahora = time.monotonic()
     herramientas = obtener_herramientas(avisar_estado)
+    intento = 0
 
     for usar_herramientas in (True, False):
         config = construir_config_ia(
@@ -71,8 +77,13 @@ def generar_respuesta_ia(
         )
         for modelo in MODELOS:
             for idx, cliente in enumerate(CLIENTES):
-                if idx in claves_invalidas or enfriamiento_cuota.get((idx, modelo), 0) > ahora:
+                if idx in claves_invalidas or enfriamiento_cuota.get((idx, modelo), 0) > time.monotonic():
                     continue
+
+                intento += 1
+                if intento > 1 and avisar_estado:
+                    avisar_estado(f"⏳ Modelo ocupado, probando con {modelo}...")
+
                 try:
                     chat = cliente.chats.create(
                         model=modelo, config=config, history=historial_sdk
@@ -91,8 +102,11 @@ def generar_respuesta_ia(
                     elif "429" in error_txt or "RESOURCE_EXHAUSTED" in error_txt:
                         pausa = 3600 if "PerDay" in error_txt else 65
                         enfriamiento_cuota[(idx, modelo)] = time.monotonic() + pausa
+                    elif any(k in error_txt for k in ("503", "UNAVAILABLE", "DEADLINE_EXCEEDED", "Timeout", "timed out")):
+                        # Evita reintentar este modelo saturado/lento en la segunda vuelta
+                        enfriamiento_cuota[(idx, modelo)] = time.monotonic() + 120
                     print(
                         f"Fallo con {modelo} (clave #{idx + 1}, tools={usar_herramientas}): {e}"
                     )
 
-    return "No he podido procesarlo ahora; inténtalo de nuevo en unos segundos."
+    return "Los servidores de IA están saturados ahora mismo; inténtalo de nuevo en unos segundos."
