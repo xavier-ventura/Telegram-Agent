@@ -2,7 +2,7 @@ from collections.abc import Callable
 import time
 from urllib.parse import quote
 import httpx
-from app.spotify import buscar_y_reproducir_cancion
+from app.spotify import buscar_y_reproducir_cancion, obtener_gustos_spotify
 
 enfriamiento_open_meteo: float = 0.0
 
@@ -119,6 +119,22 @@ def crear_herramienta_spotify(
 
     return reproducir_spotify
 
+def crear_herramienta_gustos_spotify(
+    avisar_estado: Callable[[str], None] | None = None,
+) -> Callable[[str], str]:
+    def consultar_gustos_spotify(periodo: str = "medium_term") -> str:
+        """Consulta los gustos musicales, artistas favoritos, géneros, canciones top y escuchas recientes del usuario en Spotify.
+        Usa esta herramienta antes de recomendar música, analizar sus gustos o poner una canción acorde a su estilo.
+        Valores válidos para periodo: 'short_term' (último mes), 'medium_term' (últimos 6 meses) o 'long_term' (histórico)."""
+        if avisar_estado:
+            avisar_estado("🎧 Analizando tus gustos en Spotify...")
+        resultado = obtener_gustos_spotify(periodo)
+        if avisar_estado:
+            avisar_estado("✍️ Redactando respuesta...")
+        return resultado
+
+    return consultar_gustos_spotify
+
 def obtener_herramientas(
     avisar_estado: Callable[[str], None] | None = None,
 ) -> list[Callable]:
@@ -126,4 +142,5 @@ def obtener_herramientas(
     return [
         crear_herramienta_tiempo(avisar_estado),
         crear_herramienta_spotify(avisar_estado),
+        crear_herramienta_gustos_spotify(avisar_estado),
     ]

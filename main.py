@@ -25,11 +25,13 @@ async def spotify_login():
             "client_id": SPOTIFY_CLIENT_ID,
             "response_type": "code",
             "redirect_uri": SPOTIFY_REDIRECT_URI,
-            "scope": "user-modify-playback-state user-read-playback-state user-read-currently-playing",
+            "scope": (
+                "user-modify-playback-state user-read-playback-state "
+                "user-read-currently-playing user-top-read user-read-recently-played"
+            ),
         }
     )
     return RedirectResponse(f"https://accounts.spotify.com/authorize?{params}")
-
 
 @app.get("/spotify/callback")
 async def spotify_callback(code: str | None = None, error: str | None = None):

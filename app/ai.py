@@ -35,20 +35,24 @@ ESQUEMA_HERRAMIENTAS_GROQ = [
    {
         "type": "function",
         "function": {
-            "name": "reproducir_spotify",
+            "name": "consultar_gustos_spotify",
             "description": (
-                "Busca y reproduce una canción en la cuenta de Spotify del usuario. "
-                "Pasa el nombre de la canción y el artista."
+                "Consulta los gustos musicales, artistas favoritos, géneros, canciones top "
+                "y canciones escuchadas recientemente del usuario en Spotify."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "consulta": {
+                    "periodo": {
                         "type": "string",
-                        "description": "Título de la canción y artista, por ejemplo 'DtMF Bad Bunny'.",
+                        "enum": ["short_term", "medium_term", "long_term"],
+                        "description": (
+                            "'short_term' (últimas 4 semanas), 'medium_term' (últimos 6 meses) "
+                            "o 'long_term' (todo el historial)."
+                        ),
                     }
                 },
-                "required": ["consulta"],
+                "required": [],
             },
         },
     },

@@ -169,3 +169,82 @@ def buscar_y_reproducir_cancion(consulta: str) -> str:
         return "No hay ningún dispositivo activo en Spotify. Abre la app de Spotify e inténtalo de nuevo."
 
     return f"Error al reproducir en Spotify ({res_play.status_code}): {res_play.text[:150]}"
+
+def obtener_gustos_spotify(periodo: str = "medium_term") -> str:
+    """Lee los artistas más escuchados, géneros, canciones top e historial reciente del usuario.
+    periodo puede ser 'short_term' (últimas 4 semanas), 'medium_term' (6 meses) o 'long_term' (histórico)."""
+    token = obtener_access_token()
+    if not token:
+        return (
+            "Spotify no está vinculado. El usuario debe enviar /spotify en Telegram "
+            "y abrir el enlace de autorización."
+        )
+
+    if periodo not in ("short_term", "medium_term", "long_term"):
+        periodo = "medium_term"
+
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # 1. Top artistas y géneros
+    res_artistas = httpx.get(
+        "https://api.spotify.com/v1/me/top/artists",
+        params={"limit": 10, "time_range": periodo},
+        headers=headers,
+        timeout=10.0,
+    )
+    if res_artistas.status_code == 403:
+        return (
+            "Faltan permisos de lectura en Spotify. Envía /spotify en Telegram y vuelve a "
+            "aceptar el enlace de autorización para activar la lectura de gustos."
+        )
+    if res_artistas.status_code != 200:
+        return f"Error leyendo artistas top ({res_artistas.status_code}): {res_artistas.text[:150]}"
+
+    artistas_items = res_artistas.json().get("items", [])
+    lista_artistas = []
+    generos_vistos: list[str] = []
+    for a in artistas_items:
+        generos = a.get("genres", [])[:2]
+        for g in generos:
+            if g not in generos_vistos:
+                generos_vistos.append(g)
+        etiqueta_gen = f" ({', '.join(generos)})" if generos else ""
+        lista_artistas.append(f"{a['name']}{etiqueta_gen}")
+
+    # 2. Top canciones
+    res_tracks = httpx.get(
+        "https://api.spotify.com/v1/me/top/tracks",
+        params={"limit": 10, "time_range": periodo},
+        headers=headers,
+        timeout=10.0,
+    )
+    lista_tracks = []
+    if res_tracks.status_code == 200:
+        for t in res_tracks.json().get("items", []):
+            arts = ", ".join(a["name"] for a in t.get("artists", []))
+            lista_tracks.append(f"{t['name']} - {arts}")
+
+    # 3. Escuchadas recientemente
+    res_recientes = httpx.get(
+        "https://api.spotify.com/v1/me/player/recently-played",
+        params={"limit": 8},
+        headers=headers,
+        timeout=10.0,
+    )
+    lista_recientes = []
+    if res_recientes.status_code == 200:
+        for item in res_recientes.json().get("items", []):
+            track = item.get("track") or {}
+            if track.get("name"):
+                arts = ", ".join(a["name"] for a in track.get("artists", []))
+                entrada = f"{track['name']} - {arts}"
+                if entrada not in lista_recientes:
+                    lista_recientes.append(entrada)
+
+    return (
+        f"Perfil musical en Spotify (rango: {periodo}):\n"
+        f"- Géneros principales: {', '.join(generos_vistos[:8]) or 'sin datos'}\n"
+        f"- Artistas más escuchados: {', '.join(lista_artistas) or 'sin datos'}\n"
+        f"- Canciones top: {' | '.join(lista_tracks) or 'sin datos'}\n"
+        f"- Escuchadas recientemente: {' | '.join(lista_recientes[:6]) or 'sin datos'}"
+    )
