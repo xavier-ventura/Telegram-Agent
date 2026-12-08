@@ -4,7 +4,7 @@ from app.handler import procesar_y_responder
 app = FastAPI(title="Agente IA Telegram")
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 async def estado():
     return {"status": "Agente IA de Telegram activo"}
 

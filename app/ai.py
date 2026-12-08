@@ -12,7 +12,7 @@ from app.tools import obtener_herramientas
 CLIENTES = [
     genai.Client(
         api_key=k,
-        http_options=types.HttpOptions(timeout=25_000),  # Máximo 25 s por intento
+        http_options=types.HttpOptions(timeout=12_000),  # Salta al siguiente tras 12 s
     )
     for k in API_KEYS
 ]
@@ -82,7 +82,7 @@ def generar_respuesta_ia(
 
                 intento += 1
                 if intento > 1 and avisar_estado:
-                    avisar_estado(f"⏳ Modelo ocupado, probando con {modelo}...")
+                    avisar_estado(f"⏳ Probando respaldo ({modelo})...")
 
                 try:
                     chat = cliente.chats.create(
@@ -102,11 +102,12 @@ def generar_respuesta_ia(
                     elif "429" in error_txt or "RESOURCE_EXHAUSTED" in error_txt:
                         pausa = 3600 if "PerDay" in error_txt else 65
                         enfriamiento_cuota[(idx, modelo)] = time.monotonic() + pausa
-                    elif any(k in error_txt for k in ("503", "UNAVAILABLE", "DEADLINE_EXCEEDED", "Timeout", "timed out")):
-                        # Evita reintentar este modelo saturado/lento en la segunda vuelta
-                        enfriamiento_cuota[(idx, modelo)] = time.monotonic() + 120
+                    elif any(k in error_txt for k in ("504", "DEADLINE_EXCEEDED", "Timeout", "timed out")):
+                        enfriamiento_cuota[(idx, modelo)] = time.monotonic() + 90
+                    elif "503" in error_txt or "UNAVAILABLE" in error_txt:
+                        enfriamiento_cuota[(idx, modelo)] = time.monotonic() + 20
                     print(
                         f"Fallo con {modelo} (clave #{idx + 1}, tools={usar_herramientas}): {e}"
                     )
 
-    return "Los servidores de IA están saturados ahora mismo; inténtalo de nuevo en unos segundos."
+    return "Los servidores gratuitos de Gemini tienen un pico de saturación ahora mismo; inténtalo de nuevo en unos segundos."
