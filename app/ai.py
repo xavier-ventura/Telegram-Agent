@@ -32,6 +32,25 @@ enfriamiento_cuota: dict[tuple[int, str], float] = {}
 enfriamiento_groq: dict[str, float] = {}
 claves_invalidas: set[int] = set()
 
+MODELOS_WHISPER = [
+    "whisper-large-v3-turbo",
+    "whisper-large-v3",
+]
+
+EXTENSIONES_AUDIO = {
+    "audio/ogg": "ogg",
+    "audio/opus": "ogg",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/mp4": "m4a",
+    "audio/x-m4a": "m4a",
+    "audio/m4a": "m4a",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/webm": "webm",
+    "audio/flac": "flac",
+}
+
 ESQUEMA_HERRAMIENTAS_GROQ = [
     {
         "type": "function",
@@ -198,6 +217,41 @@ def es_respuesta_invalida(texto: str) -> bool:
     return inicio.startswith(("[descartando", "[discarding", "[rejecting"))
 
 
+def transcribir_audio_groq(
+    audio_bytes: bytes,
+    mime_type: str,
+    avisar_estado: Callable[[str], None] | None = None,
+) -> str | None:
+    """Transcribe una nota de voz o archivo de audio usando Whisper en Groq."""
+    if not GROQ_API_KEY:
+        return None
+
+    mime_base = (mime_type or "audio/ogg").split(";")[0].strip().lower()
+    ext = EXTENSIONES_AUDIO.get(mime_base, "ogg")
+    headers = {"Authorization": f"Bearer {GROQ_API_KEY}"}
+
+    for modelo in MODELOS_WHISPER:
+        if avisar_estado:
+            avisar_estado("🎙 Transcribiendo audio con Whisper (Groq)...")
+        try:
+            res = httpx.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers=headers,
+                files={"file": (f"nota_voz.{ext}", audio_bytes, mime_base)},
+                data={"model": modelo, "response_format": "json"},
+                timeout=20.0,
+            )
+            res.raise_for_status()
+            transcripcion = (res.json().get("text") or "").strip()
+            if transcripcion:
+                print(f"Audio transcrito con {modelo}: {transcripcion[:120]}")
+                return transcripcion
+        except Exception as e:
+            print(f"Fallo transcribiendo audio con Groq ({modelo}): {e}")
+
+    return None
+
+
 def generar_con_groq(
     texto_usuario: str,
     texto_historial: str,
@@ -349,5 +403,42 @@ def generar_respuesta_ia(
         )
         if respuesta_groq:
             return respuesta_groq
+
+    if isinstance(contenido, list):
+        parte_media = next(
+            (p for p in contenido if isinstance(p, types.Part) and p.inline_data),
+            None,
+        )
+        instruccion_extra = next((p for p in contenido if isinstance(p, str)), "").strip()
+
+        if parte_media and parte_media.inline_data:
+            mime = parte_media.inline_data.mime_type or ""
+            datos = parte_media.inline_data.data or b""
+
+            if mime.startswith("audio/") and datos:
+                transcripcion = transcribir_audio_groq(datos, mime, avisar_estado)
+                if transcripcion:
+                    es_defecto = instruccion_extra == "Escucha este audio y responde a lo que digo."
+                    texto_para_groq = (
+                        transcripcion
+                        if not instruccion_extra or es_defecto
+                        else f'Audio transcrito: "{transcripcion}"\n\nInstrucción del usuario: {instruccion_extra}'
+                    )
+                    historial_audio = (
+                        f"[audio enviado]: {transcripcion}"
+                        if not instruccion_extra or es_defecto
+                        else f"[audio enviado: {transcripcion}] {instruccion_extra}"
+                    )
+                    respuesta_groq = generar_con_groq(
+                        texto_para_groq, historial_audio, estado, herramientas, avisar_estado
+                    )
+                    if respuesta_groq:
+                        return respuesta_groq
+
+            if mime.startswith("image/"):
+                return (
+                    "Gemini ha alcanzado su límite diario gratuito para analizar imágenes; "
+                    "inténtalo de nuevo mañana o escríbeme la consulta en texto."
+                )
 
     return "Los servidores gratuitos de IA están saturados ahora mismo; inténtalo de nuevo en unos segundos."
