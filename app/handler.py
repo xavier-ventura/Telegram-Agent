@@ -109,6 +109,18 @@ async def procesar_y_responder(chat_id: int, message: dict):
                     )
                     return
 
+                if comando in ("/help", "/comandos"):
+                    await enviar_telegram(
+                        chat_id,
+                        "Comandos directos disponibles:\n"
+                        "• /pausa, /reanudar, /siguiente, /anterior — Control rápido de Spotify\n"
+                        "• /spotify — Vincular o renovar permisos de Spotify\n"
+                        "• /recuerda <dato> — Guardar un dato en memoria permanente\n"
+                        "• /memoria — Ver tus recuerdos guardados\n"
+                        "• /reset — Reiniciar el historial de la conversación actual",
+                    )
+                    return
+
             tarea_typing = asyncio.create_task(mantener_escribiendo(chat_id))
             await progreso.actualizar("🧠 Leyendo tu memoria y contexto...")
             estado = await leer_estado(chat_id)
