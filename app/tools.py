@@ -1,21 +1,33 @@
 from collections.abc import Callable
+import time
 from urllib.parse import quote
 import httpx
+
+enfriamiento_open_meteo: float = 0.0
 
 
 def crear_herramienta_tiempo(
     avisar_estado: Callable[[str], None] | None = None,
 ) -> Callable[[str], str]:
-    """Consulta meteorológica con Open-Meteo y respaldo en wttr.in."""
+    """Consulta meteorológica con Open-Meteo (con enfriamiento ante 429) y respaldo en wttr.in."""
     headers = {"User-Agent": "TelegramPersonalBot/1.0"}
 
     def consultar_open_meteo(nombre_limpio: str) -> str | None:
+        global enfriamiento_open_meteo
+        if enfriamiento_open_meteo > time.monotonic():
+            return None
+
         geo_res = httpx.get(
             "https://geocoding-api.open-meteo.com/v1/search",
             params={"name": nombre_limpio, "count": 1, "language": "es", "format": "json"},
             headers=headers,
             timeout=10.0,
         )
+        if geo_res.status_code == 429:
+            enfriamiento_open_meteo = time.monotonic() + 3600
+            print("Open-Meteo geocoding en límite 429; pausado 1 h.")
+            return None
+
         geo = geo_res.json()
         resultados = geo.get("results")
         if not resultados:
@@ -34,6 +46,11 @@ def crear_herramienta_tiempo(
             headers=headers,
             timeout=10.0,
         )
+        if clima_res.status_code == 429:
+            enfriamiento_open_meteo = time.monotonic() + 3600
+            print("Open-Meteo forecast en límite 429; pausado 1 h.")
+            return None
+
         clima = clima_res.json().get("current")
         if not clima:
             print(f"Open-Meteo forecast vacío ({clima_res.status_code}): {clima_res.text[:200]}")
@@ -90,7 +107,7 @@ def crear_herramienta_tiempo(
 def obtener_herramientas(
     avisar_estado: Callable[[str], None] | None = None,
 ) -> list[Callable]:
-    """Devuelve todas las herramientas disponibles para pasarlas a Gemini."""
+    """Devuelve todas las herramientas disponibles para pasarlas a Gemini y Groq."""
     return [
         crear_herramienta_tiempo(avisar_estado),
     ]
