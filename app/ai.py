@@ -56,7 +56,7 @@ ESQUEMA_HERRAMIENTAS_GROQ = [
         "type": "function",
         "function": {
             "name": "consultar_tiempo",
-            "description": "Consulta el tiempo actual en una ciudad (solo nombre, sin país).",
+            "description": "Consulta el tiempo actual y la previsión real de los próximos 5 días en una ciudad (solo nombre, sin país).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -222,9 +222,10 @@ def construir_instrucciones(recuerdos: list[str]) -> str:
         f"Contexto fijo del usuario:\n{PERFIL_USUARIO.strip()}"
         f"{bloque_recuerdos}\n\n"
         "Reglas:\n"
-        "- Usa SIEMPRE las herramientas disponibles cuando te pidan acciones o datos externos (tiempo, Spotify, playlists).\n"
-        "- NUNCA afirmes haber pausado, reanudado, saltado, añadido o reproducido música ni inventes títulos o enlaces si no has ejecutado la herramienta correspondiente y recibido su confirmación real en este turno.\n"
-        "- No uses tablas Markdown (usa listas con viñetas en su lugar).\n"
+        "- Usa SIEMPRE las herramientas disponibles cuando te pidan acciones o datos externos (tiempo, Spotify, playlists, Google Calendar).\n"
+        "- Ante CUALQUIER pregunta sobre próximos cumpleaños, citas, clases, planes o fechas futuras (aunque aparezca algún dato en el perfil), consulta SIEMPRE Google Calendar antes de responder. Si preguntan por 'el próximo' sin especificar fecha, busca en un rango amplio (por ejemplo, los próximos 60 días).\n"
+        "- NUNCA inventes previsiones meteorológicas de días futuros que no aparezcan en el resultado real de consultar_tiempo, ni afirmes haber ejecutado acciones en Spotify sin haber llamado a la herramienta.\n"
+        "- No uses tablas Markdown ni cursivas con guion bajo (_texto_); usa listas con viñetas y **negritas**.\n"
         "- Ten en cuenta el contexto del usuario de forma natural sin repetirlo innecesariamente."
     )
 
