@@ -1,3 +1,4 @@
+import base64
 from collections.abc import Callable
 from datetime import datetime
 import json
@@ -35,6 +36,11 @@ claves_invalidas: set[int] = set()
 MODELOS_WHISPER = [
     "whisper-large-v3-turbo",
     "whisper-large-v3",
+]
+
+MODELOS_VISION_GROQ = [
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
 ]
 
 EXTENSIONES_AUDIO = {
@@ -202,26 +208,26 @@ ESQUEMA_HERRAMIENTAS_GROQ = [
         },
     },
     {
-         "type": "function",
-         "function": {
-             "name": "consultar_estadisticas_statsfm",
-             "description": "Obtiene artistas y canciones más escuchadas en stats.fm con su número exacto de reproducciones y minutos escuchados.",
-             "parameters": {
-                 "type": "object",
-                 "properties": {
-                     "periodo": {
-                         "type": "string",
-                         "enum": ["today", "weeks", "months", "year", "lifetime"],
-                         "description": "Periodo de consulta: 'today' (hoy), 'weeks' (últimas 4 semanas), 'months' (últimos 6 meses), 'year' (este año) o 'lifetime' (histórico total).",
-                     },
-                     "limite": {
-                         "type": "integer",
-                         "description": "Número de resultados por ranking (por defecto 8).",
-                     },
-                 },
-             },
-         },
-     },
+        "type": "function",
+        "function": {
+            "name": "consultar_estadisticas_statsfm",
+            "description": "Obtiene artistas y canciones más escuchadas en stats.fm con su número exacto de reproducciones y minutos escuchados.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "periodo": {
+                        "type": "string",
+                        "enum": ["today", "weeks", "months", "year", "lifetime"],
+                        "description": "Periodo de consulta: 'today' (hoy), 'weeks' (últimas 4 semanas), 'months' (últimos 6 meses), 'year' (este año) o 'lifetime' (histórico total).",
+                    },
+                    "limite": {
+                        "type": "integer",
+                        "description": "Número de resultados por ranking (por defecto 8).",
+                    },
+                },
+            },
+        },
+    },
 ]
 
 
@@ -250,8 +256,8 @@ def construir_instrucciones(recuerdos: list[str]) -> str:
         "- Cuando te pidan número de escuchas, reproducciones o tiempo escuchado en stats.fm, llama SIEMPRE a consultar_estadisticas_statsfm aunque ya hayas hablado de música antes. NUNCA inventes reproducciones, minutos ni títulos de canciones, y si la herramienta devuelve ERROR_TOOL, informa del motivo exacto al usuario.\n"
         "- No uses tablas Markdown ni cursivas con guion bajo (_texto_); usa listas con viñetas y **negritas**.\n"
         "- Ten en cuenta el contexto del usuario de forma natural sin repetirlo innecesariamente."
-        
     )
+
 
 def construir_prompt_foto_aleman(indicacion_usuario: str = "") -> str:
     extra = (
@@ -268,6 +274,7 @@ def construir_prompt_foto_aleman(indicacion_usuario: str = "") -> str:
         "Al final, añade una línea con **Mini-reto:** haciéndome una pregunta sencilla en alemán A1 sobre algo que aparezca en la foto."
         f"{extra}"
     )
+
 
 def limpiar_pensamiento(texto: str) -> str:
     """Elimina bloques <think>...</think> si un modelo de razonamiento los devuelve."""
@@ -313,6 +320,71 @@ def transcribir_audio_groq(
                 return transcripcion
         except Exception as e:
             print(f"Fallo transcribiendo audio con Groq ({modelo}): {e}")
+
+    return None
+
+
+def analizar_imagen_groq(
+    img_bytes: bytes,
+    mime_type: str,
+    instruccion: str,
+    texto_historial: str,
+    estado: dict,
+    avisar_estado: Callable[[str], None] | None = None,
+) -> str | None:
+    """Analiza una imagen usando los modelos multimodales de Groq como respaldo."""
+    if not GROQ_API_KEY:
+        return None
+
+    img_b64 = base64.b64encode(img_bytes).decode("utf-8")
+    data_url = f"data:{mime_type};base64,{img_b64}"
+    headers = {
+        "Authorization": f"Bearer {GROQ_API_KEY}",
+        "Content-Type": "application/json",
+    }
+
+    for modelo in MODELOS_VISION_GROQ:
+        if enfriamiento_groq.get(modelo, 0) > time.monotonic():
+            continue
+
+        if avisar_estado:
+            avisar_estado(f"👁 Usando visión de respaldo Groq ({modelo.split('/')[-1]})...")
+        try:
+            payload = {
+                "model": modelo,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": instruccion},
+                            {"type": "image_url", "image_url": {"url": data_url}},
+                        ],
+                    }
+                ],
+                "temperature": 0.4,
+            }
+            res = httpx.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers=headers,
+                json=payload,
+                timeout=25.0,
+            )
+            res.raise_for_status()
+            texto_salida = limpiar_pensamiento(
+                res.json()["choices"][0]["message"].get("content") or ""
+            )
+            if es_respuesta_invalida(texto_salida):
+                raise ValueError(f"respuesta inválida de Groq Vision: {texto_salida[:80]}")
+
+            estado["historial"].append({"role": "user", "text": texto_historial})
+            estado["historial"].append({"role": "model", "text": texto_salida})
+            return texto_salida
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 429:
+                enfriamiento_groq[modelo] = time.monotonic() + 60
+            print(f"Fallo Groq Vision ({modelo}) [{e.response.status_code}]: {e.response.text[:250]}")
+        except Exception as e:
+            print(f"Fallo Groq Vision ({modelo}): {e}")
 
     return None
 
@@ -421,9 +493,10 @@ def generar_respuesta_ia(
 
     herramientas = obtener_herramientas(avisar_estado)
     instrucciones = construir_instrucciones(estado["recuerdos"])
+    tiene_media = isinstance(contenido, list)
     config = types.GenerateContentConfig(
         system_instruction=instrucciones,
-        tools=herramientas,
+        tools=None if tiene_media else herramientas,
     )
     intento = 0
 
@@ -500,10 +573,20 @@ def generar_respuesta_ia(
                     if respuesta_groq:
                         return respuesta_groq
 
-            if mime.startswith("image/"):
+            if mime.startswith("image/") and datos:
+                respuesta_vision_groq = analizar_imagen_groq(
+                    datos,
+                    mime,
+                    instruccion_extra or "Describe esta imagen y ayúdame con lo que aparezca.",
+                    texto_historial,
+                    estado,
+                    avisar_estado,
+                )
+                if respuesta_vision_groq:
+                    return respuesta_vision_groq
                 return (
-                    "Gemini ha alcanzado su límite diario gratuito para analizar imágenes; "
-                    "inténtalo de nuevo mañana o escríbeme la consulta en texto."
+                    "Tanto Gemini como el respaldo de visión en Groq han alcanzado su límite temporal; "
+                    "inténtalo de nuevo en unos minutos o escríbeme la consulta en texto."
                 )
 
     return "Los servidores gratuitos de IA están saturados ahora mismo; inténtalo de nuevo en unos segundos."
