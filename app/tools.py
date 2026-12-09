@@ -13,6 +13,8 @@ from app.spotify import (
     ver_reproduccion_actual_spotify,
 )
 
+from app.google_calendar import obtener_eventos_calendario
+
 enfriamiento_open_meteo: float = 0.0
 
 
@@ -226,6 +228,26 @@ def crear_herramienta_actual_spotify(
     return que_suena_spotify
 
 
+def crear_herramienta_calendario(
+    avisar_estado: Callable[[str], None] | None = None,
+) -> Callable[[str, str, str], str]:
+    def consultar_calendario(
+        fecha_inicio: str = "",
+        fecha_fin: str = "",
+        busqueda: str = "",
+    ) -> str:
+        """Consulta los eventos, clases, citas y horarios del usuario en Google Calendar.
+        Pasa fecha_inicio y fecha_fin en formato 'YYYY-MM-DD' (ej. '2026-12-09').
+        Si no se indican fechas, consulta los próximos 7 días. Usa 'busqueda' para filtrar por palabra clave."""
+        if avisar_estado:
+            avisar_estado("📅 Consultando tu Google Calendar...")
+        resultado = obtener_eventos_calendario(fecha_inicio, fecha_fin, busqueda)
+        if avisar_estado:
+            avisar_estado("✍️ Redactando respuesta...")
+        return resultado
+
+    return consultar_calendario
+
 def obtener_herramientas(
     avisar_estado: Callable[[str], None] | None = None,
 ) -> list[Callable]:
@@ -239,4 +261,5 @@ def obtener_herramientas(
         crear_herramienta_control_spotify(avisar_estado),
         crear_herramienta_cola_spotify(avisar_estado),
         crear_herramienta_actual_spotify(avisar_estado),
+        crear_herramienta_calendario(avisar_estado)
     ]

@@ -176,6 +176,31 @@ ESQUEMA_HERRAMIENTAS_GROQ = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "consultar_calendario",
+            "description": "Consulta eventos, horarios y citas del usuario en Google Calendar.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "fecha_inicio": {
+                        "type": "string",
+                        "description": "Fecha de inicio en formato YYYY-MM-DD (vacío = hoy).",
+                    },
+                    "fecha_fin": {
+                        "type": "string",
+                        "description": "Fecha de fin en formato YYYY-MM-DD (vacío = +7 días).",
+                    },
+                    "busqueda": {
+                        "type": "string",
+                        "description": "Palabra clave opcional para filtrar eventos.",
+                    },
+                },
+                "required": [],
+            },
+        },
+    },
 ]
 
 

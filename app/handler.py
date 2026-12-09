@@ -3,7 +3,7 @@ import traceback
 from google.genai import types
 
 from app.ai import generar_respuesta_ia
-from app.config import MAX_BYTES, MI_CHAT_ID, SPOTIFY_REDIRECT_URI
+from app.config import MAX_BYTES, MI_CHAT_ID, SPOTIFY_REDIRECT_URI, GOOGLE_REDIRECT_URI
 from app.memory import guardar_estado, leer_estado
 from app.spotify import controlar_reproduccion_spotify
 from app.telegram import (
@@ -56,7 +56,7 @@ async def procesar_y_responder(chat_id: int, message: dict):
         async with lock:
             if not adjunto and (
                 texto.startswith("/recuerda ")
-                or comando in ("/memoria", "/reset", "/spotify")
+                or comando in ("/memoria", "/reset", "/spotify", "/calendar", "/help", "/comandos")
                 or comando in COMANDOS_SPOTIFY
             ):
                 if comando in COMANDOS_SPOTIFY:
@@ -80,6 +80,35 @@ async def procesar_y_responder(chat_id: int, message: dict):
                             chat_id,
                             f"Pulsa aquí para vincular tu cuenta de Spotify:\n{url_login}",
                         )
+                    return
+
+                if comando == "/calendar":
+                    if not GOOGLE_REDIRECT_URI:
+                        await enviar_telegram(
+                            chat_id,
+                            "Falta configurar GOOGLE_REDIRECT_URI en Render.",
+                        )
+                    else:
+                        url_login = GOOGLE_REDIRECT_URI.replace(
+                            "/google/callback", "/google/login"
+                        )
+                        await enviar_telegram(
+                            chat_id,
+                            f"Pulsa aquí para vincular tu cuenta de Google Calendar:\n{url_login}",
+                        )
+                    return
+
+                if comando in ("/help", "/comandos"):
+                    await enviar_telegram(
+                        chat_id,
+                        "Comandos directos disponibles:\n"
+                        "• /pausa, /reanudar, /siguiente, /anterior — Control rápido de Spotify\n"
+                        "• /spotify — Vincular o renovar permisos de Spotify\n"
+                        "• /calendar — Vincular o renovar permisos de Google Calendar\n"
+                        "• /recuerda [dato] — Guardar un dato en memoria permanente\n"
+                        "• /memoria — Ver tus recuerdos guardados\n"
+                        "• /reset — Reiniciar el historial de la conversación actual",
+                    )
                     return
 
                 estado = await leer_estado(chat_id)
