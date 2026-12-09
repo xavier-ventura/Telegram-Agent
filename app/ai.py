@@ -211,8 +211,8 @@ ESQUEMA_HERRAMIENTAS_GROQ = [
                  "properties": {
                      "periodo": {
                          "type": "string",
-                         "enum": ["semana", "mes", "6meses", "historico"],
-                         "description": "Periodo de consulta: 'semana' (7 días), 'mes' (4 semanas), '6meses' o 'historico' (total).",
+                         "enum": ["today", "weeks", "months", "year", "lifetime"],
+                         "description": "Periodo de consulta: 'today' (hoy), 'weeks' (últimas 4 semanas), 'months' (últimos 6 meses), 'year' (este año) o 'lifetime' (histórico total).",
                      },
                      "limite": {
                          "type": "integer",
@@ -246,8 +246,11 @@ def construir_instrucciones(recuerdos: list[str]) -> str:
         "- Usa SIEMPRE las herramientas disponibles cuando te pidan acciones o datos externos (tiempo, Spotify, playlists, Google Calendar).\n"
         "- Ante CUALQUIER pregunta sobre próximos cumpleaños, citas, clases, planes o fechas futuras (aunque aparezca algún dato en el perfil), consulta SIEMPRE Google Calendar antes de responder. Si preguntan por 'el próximo' sin especificar fecha, busca en un rango amplio (por ejemplo, los próximos 60 días).\n"
         "- NUNCA inventes previsiones meteorológicas de días futuros que no aparezcan en el resultado real de consultar_tiempo, ni afirmes haber ejecutado acciones en Spotify sin haber llamado a la herramienta.\n"
+        "- Ante CUALQUIER pregunta sobre estadísticas musicales, reproducciones o periodos distintos (hoy, semanas, 6 meses, año, histórico), llama SIEMPRE de nuevo a consultar_estadisticas_statsfm; nunca reutilices cifras de mensajes anteriores del chat ni cambies la etiqueta del periodo devuelto por la herramienta.\n"
+        "- Cuando te pidan número de escuchas, reproducciones o tiempo escuchado en stats.fm, llama SIEMPRE a consultar_estadisticas_statsfm aunque ya hayas hablado de música antes. NUNCA inventes reproducciones, minutos ni títulos de canciones, y si la herramienta devuelve ERROR_TOOL, informa del motivo exacto al usuario.\n"
         "- No uses tablas Markdown ni cursivas con guion bajo (_texto_); usa listas con viñetas y **negritas**.\n"
         "- Ten en cuenta el contexto del usuario de forma natural sin repetirlo innecesariamente."
+        
     )
 
 

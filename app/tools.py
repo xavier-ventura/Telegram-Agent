@@ -337,9 +337,9 @@ def crear_herramienta_calendario(
 def crear_herramienta_statsfm(
     avisar_estado: Callable[[str], None] | None = None,
 ) -> Callable[[str, int], str]:
-    def consultar_estadisticas_statsfm(periodo: str = "semana", limite: int = 8) -> str:
+    def consultar_estadisticas_statsfm(periodo: str = "weeks", limite: int = 8) -> str:
         """Consulta en stats.fm el ranking musical del usuario con el número exacto de reproducciones y minutos escuchados.
-        Valores válidos para periodo: 'semana' (últimos 7 días), 'mes' (4 semanas), '6meses' (6 meses) o 'historico' (todo el historial)."""
+        Valores válidos para periodo: 'today' (hoy), 'weeks' (últimas 4 semanas), 'months' (últimos 6 meses), 'year' (este año) o 'lifetime' (histórico total)."""
         if avisar_estado:
             avisar_estado("📊 Consultando reproducciones exactas en stats.fm...")
         resultado = obtener_estadisticas_statsfm(periodo, limite)

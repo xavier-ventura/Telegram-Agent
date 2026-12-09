@@ -274,6 +274,7 @@ def _check_spotify() -> dict:
 def _check_gemini() -> dict:
     claves: list[str] = []
     posibles_nombres = (
+        "API_KEYS",
         "GEMINI_API_KEY",
         "GEMINI_API_KEYS",
         "CLAVES_GEMINI",
