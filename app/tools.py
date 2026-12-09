@@ -324,7 +324,7 @@ def crear_herramienta_colaborador_spotify(
         limite: int = 10,
         solo_listar: bool = False,
     ) -> str:
-        """Busca una playlist en Spotify, filtra canciones por quien las añadió (por ejemplo 'Xavi' o 'yo') y las pone en la cola de reproducción."""
+        """Busca una playlist en Spotify, filtra canciones por quien las añadió (acepta 'Xavi', 'yo' o un ID de usuario de Spotify guardado en recuerdos) y las pone en la cola. Usa solo_listar=False cuando pidan añadir o poner en cola."""
         if avisar_estado:
             avisar_estado(f"🎵 Buscando canciones en '{nombre_playlist}'...")
         resultado = encolar_playlist_por_colaborador(
