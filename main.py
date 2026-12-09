@@ -1,36 +1,26 @@
 import asyncio
 from datetime import datetime
 import hmac
-import traceback
-from urllib.parse import urlencode
+import re
 from zoneinfo import ZoneInfo
 
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
 import httpx
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException
 
+from app.ai import CLIENTES, limpiar_pensamiento
 from app.config import (
     CRON_SECRET,
     DIAS_SEMANA,
-    GOOGLE_CLIENT_ID,
-    GOOGLE_CLIENT_SECRET,
-    GOOGLE_REDIRECT_URI,
+    GROQ_API_KEY,
     MESES,
     MI_CHAT_ID,
-    SPOTIFY_CLIENT_ID,
-    SPOTIFY_CLIENT_SECRET,
-    SPOTIFY_REDIRECT_URI,
+    MODELOS,
+    MODELOS_GROQ,
 )
-from app.handler import procesar_y_responder
-from app.spotify import guardar_tokens_spotify
+from app.google_calendar import obtener_eventos_calendario, revisar_salud_apis
+from app.memory import guardar_estado, leer_estado
 from app.telegram import enviar_telegram
-from app.tools import obtener_herramientas
-
-from app.google_calendar import (
-    guardar_tokens_google,
-    obtener_eventos_calendario,
-    revisar_salud_apis,
-)
+from app.tools import crear_herramienta_tiempo
 
 app = FastAPI(title="Agente IA Telegram")
 
@@ -142,62 +132,188 @@ async def google_callback(code: str | None = None, error: str | None = None):
     )
 
 
-async def enviar_resumen_matutino():
-    """Consulta la agenda de hoy, el tiempo en Valencia y alerta si alguna API falla o caduca."""
-    try:
-        if not MI_CHAT_ID:
-            print("Cron cancelado: falta MI_CHAT_ID en las variables de entorno.")
-            return
+TEMAS_ALEMAN_A1 = [
+    "cafetería y comida",
+    "universidad y estudios",
+    "transporte y ciudad",
+    "casa y objetos cotidianos",
+    "tiempo libre y música",
+    "compras y precios",
+    "tiempo atmosférico y ropa",
+    "familia y amigos",
+]
 
-        zona = ZoneInfo("Europe/Madrid")
-        ahora = datetime.now(zona)
-        hoy_iso = ahora.strftime("%Y-%m-%d")
-        fecha_bonita = (
-            f"{DIAS_SEMANA[ahora.weekday()].capitalize()}, "
-            f"{ahora.day} de {MESES[ahora.month - 1]}"
-        )
+PILDORAS_RESPALDO_A1 = [
+    (
+        "der Bahnhof",
+        "• **Palabra:** der Bahnhof (pl. die Bahnhöfe) — la estación de tren\n"
+        "• **Ejemplo:** Der Bahnhof ist gleich links. (La estación de tren está justo a la izquierda.)\n"
+        "• **Mini-reto:** ¿Cómo preguntarías en alemán «¿Dónde está la estación de tren?»?",
+    ),
+    (
+        "die Rechnung",
+        "• **Palabra:** die Rechnung (pl. die Rechnungen) — la cuenta / factura\n"
+        "• **Ejemplo:** Die Rechnung, bitte! (¡La cuenta, por favor!)\n"
+        "• **Mini-reto:** Estás en una cafetería y quieres pedir un café y la cuenta. ¿Qué dirías?",
+    ),
+    (
+        "das Wochenende",
+        "• **Palabra:** das Wochenende (pl. die Wochenenden) — el fin de semana\n"
+        "• **Ejemplo:** Am Wochenende höre ich viel Musik. (El fin de semana escucho mucha música.)\n"
+        "• **Mini-reto:** Completa la frase: «Am Wochenende gehe ich ___ Kino.» (ins / im)",
+    ),
+    (
+        "der Termin",
+        "• **Palabra:** der Termin (pl. die Termine) — la cita\n"
+        "• **Ejemplo:** Ich habe heute um zehn Uhr einen Termin. (Hoy tengo una cita a las diez.)\n"
+        "• **Mini-reto:** ¿Cómo dirías en alemán «Mañana no tengo ninguna cita»?",
+    ),
+    (
+        "die Prüfung",
+        "• **Palabra:** die Prüfung (pl. die Prüfungen) — el examen\n"
+        "• **Ejemplo:** Die Prüfung ist nächste Woche. (El examen es la semana que viene.)\n"
+        "• **Mini-reto:** Traduce al alemán: «Estudio para el examen» (lernen = estudiar).",
+    ),
+    (
+        "das Gleis",
+        "• **Palabra:** das Gleis (pl. die Gleise) — el andén / la vía\n"
+        "• **Ejemplo:** Der Zug fährt auf Gleis vier ab. (El tren sale del andén cuatro.)\n"
+        "• **Mini-reto:** ¿Qué significa «Auf welchem Gleis fährt der Zug?»?",
+    ),
+]
 
-        mapa_tools = {fn.__name__: fn for fn in obtener_herramientas()}
-        fn_tiempo = mapa_tools.get("consultar_tiempo")
 
-        tarea_agenda = asyncio.to_thread(obtener_eventos_calendario, hoy_iso, hoy_iso)
-        tarea_tiempo = (
-            asyncio.to_thread(fn_tiempo, "Valencia")
-            if fn_tiempo
-            else asyncio.sleep(0, result="Servicio de tiempo no disponible.")
-        )
-        tarea_salud = asyncio.to_thread(revisar_salud_apis)
+def generar_pildora_aleman_a1(palabras_vistas: list[str] | None = None) -> tuple[str, str]:
+    """Genera una píldora diaria de alemán A1 con respaldo en Groq y banco local."""
+    vistas = [p.strip() for p in (palabras_vistas or []) if p.strip()][-25:]
+    dia_ano = datetime.now(ZoneInfo("Europe/Madrid")).timetuple().tm_yday
+    tema_hoy = TEMAS_ALEMAN_A1[dia_ano % len(TEMAS_ALEMAN_A1)]
 
-        agenda, tiempo, salud = await asyncio.gather(
-            tarea_agenda, tarea_tiempo, tarea_salud, return_exceptions=True
-        )
+    bloque_evitar = (
+        f"Evita repetir estas palabras ya vistas: {', '.join(vistas)}.\n" if vistas else ""
+    )
+    prompt = (
+        "Genera una píldora diaria muy breve para aprender alemán nivel A1 (máximo 5 líneas).\n"
+        f"Tema sugerido hoy: {tema_hoy}.\n"
+        f"{bloque_evitar}"
+        "Usa EXACTAMENTE estas 3 viñetas con **negritas** (no uses guiones bajos _ ni saludos):\n"
+        "• **Palabra:** [artículo der/die/das + sustantivo en singular, pl. plural] — [traducción al español]\n"
+        "• **Ejemplo:** [frase cotidiana corta en alemán A1] ([traducción al español])\n"
+        "• **Mini-reto:** [pregunta muy sencilla o traducción corta para que el alumno responda en el chat]"
+    )
 
-        if isinstance(agenda, Exception):
-            print(f"Error consultando agenda en cron: {agenda}")
-            agenda = "No se pudo consultar Google Calendar."
-        if isinstance(tiempo, Exception):
-            print(f"Error consultando tiempo en cron: {tiempo}")
-            tiempo = "No se pudo consultar el tiempo."
+    texto_generado = ""
 
-        bloque_alertas = ""
-        if isinstance(salud, Exception):
-            print(f"Error comprobando salud de APIs en cron: {salud}")
-        else:
-            _, alertas = salud
-            if alertas:
-                bloque_alertas = "\n\n⚠️ **Alertas de APIs**\n" + "\n".join(
-                    f"• {a}" for a in alertas
+    # 1. Intento con Gemini
+    for modelo in MODELOS:
+        for cliente in CLIENTES:
+            try:
+                res = cliente.models.generate_content(model=modelo, contents=prompt)
+                candidato = (res.text or "").strip()
+                if candidato and "**Palabra:**" in candidato:
+                    texto_generado = candidato
+                    break
+            except Exception as e:
+                print(f"Fallo píldora alemán con {modelo}: {e}")
+        if texto_generado:
+            break
+
+    # 2. Respaldo con Groq si Gemini está sin cuota
+    if not texto_generado and GROQ_API_KEY:
+        for modelo_groq in MODELOS_GROQ:
+            try:
+                res = httpx.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {GROQ_API_KEY}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": modelo_groq,
+                        "messages": [{"role": "user", "content": prompt}],
+                        "temperature": 0.7,
+                    },
+                    timeout=12.0,
                 )
+                res.raise_for_status()
+                candidato = limpiar_pensamiento(
+                    res.json()["choices"][0]["message"].get("content") or ""
+                )
+                if candidato and "**Palabra:**" in candidato:
+                    texto_generado = candidato
+                    break
+            except Exception as e:
+                print(f"Fallo píldora alemán con Groq ({modelo_groq}): {e}")
 
-        mensaje = (
-            f"☀️ **Buenos días — {fecha_bonita}**\n\n"
-            f"🌤 **Tiempo en Valencia**\n{tiempo}\n\n"
-            f"📅 **Tu agenda de hoy**\n{agenda}"
-            f"{bloque_alertas}"
+    # 3. Respaldo local garantizado
+    if not texto_generado:
+        clave_respaldo, texto_respaldo = PILDORAS_RESPALDO_A1[dia_ano % len(PILDORAS_RESPALDO_A1)]
+        return texto_respaldo, clave_respaldo
+
+    match = re.search(r"\*\*Palabra:\*\*\s*([^\n—-(]+)", texto_generado)
+    palabra_extraida = match.group(1).strip() if match else ""
+    return texto_generado, palabra_extraida
+
+async def enviar_resumen_matutino():
+    if not MI_CHAT_ID:
+        print("MI_CHAT_ID no configurado; se omite el resumen diario.")
+        return
+
+    chat_id = int(MI_CHAT_ID)
+    ahora = datetime.now(ZoneInfo("Europe/Madrid"))
+    hoy_iso = ahora.strftime("%Y-%m-%d")
+    cabecera_fecha = (
+        f"☀️ **Buenos días, Xavi** ({DIAS_SEMANA[ahora.weekday()]} "
+        f"{ahora.day} de {MESES[ahora.month - 1]})"
+    )
+
+    consultar_tiempo = crear_herramienta_tiempo()
+    estado = await leer_estado(chat_id)
+    palabras_vistas = estado.get("aleman_vistas", [])
+
+    tiempo_valencia, agenda_hoy, (informe_salud, hay_alertas), (pildora_de, palabra_nueva) = (
+        await asyncio.gather(
+            asyncio.to_thread(consultar_tiempo, "Valencia"),
+            asyncio.to_thread(obtener_eventos_calendario, hoy_iso, hoy_iso, ""),
+            asyncio.to_thread(revisar_salud_apis),
+            asyncio.to_thread(generar_pildora_aleman_a1, palabras_vistas),
         )
-        await enviar_telegram(int(MI_CHAT_ID), mensaje)
-    except Exception:
-        print(f"Error en enviar_resumen_matutino:\n{traceback.format_exc()}")
+    )
+
+    lineas_tiempo = [
+        l.strip() for l in tiempo_valencia.splitlines() if l.strip() and not l.startswith("Previsión")
+    ]
+    resumen_tiempo = "\n".join(lineas_tiempo[:2])
+
+    bloques = [
+        cabecera_fecha,
+        f"🌤 **Tiempo en Valencia**\n{resumen_tiempo}",
+        f"📅 **Agenda de hoy**\n{agenda_hoy}",
+    ]
+
+    if hay_alertas:
+        alertas = [
+            l for l in informe_salud.splitlines()[1:] if l.startswith(("❌", "⚠️"))
+        ]
+        if alertas:
+            bloques.append("🚨 **Alertas del sistema**\n" + "\n".join(alertas))
+
+    bloques.append(f"🇩🇪 **Píldora de alemán A1**\n{pildora_de}")
+
+    mensaje_final = "\n\n".join(bloques)
+    await enviar_telegram(chat_id, mensaje_final)
+
+    if palabra_nueva and palabra_nueva not in palabras_vistas:
+        palabras_vistas.append(palabra_nueva)
+        estado["aleman_vistas"] = palabras_vistas[-40:]
+
+    estado["historial"].append(
+        {
+            "role": "model",
+            "text": f"[Resumen matutino — Píldora alemán A1]\n{pildora_de}",
+        }
+    )
+    await guardar_estado(chat_id, estado)
 
 @app.post("/cron/resumen-diario")
 async def cron_resumen_diario(
