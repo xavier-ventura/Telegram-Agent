@@ -2,23 +2,38 @@ import asyncio
 from datetime import datetime
 import hmac
 import re
+import time
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 import httpx
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
 
-from app.ai import CLIENTES, limpiar_pensamiento
+from app.ai import CLIENTES, claves_invalidas, enfriamiento_cuota, limpiar_pensamiento
 from app.config import (
     CRON_SECRET,
     DIAS_SEMANA,
+    GOOGLE_CLIENT_ID,
+    GOOGLE_CLIENT_SECRET,
+    GOOGLE_REDIRECT_URI,
     GROQ_API_KEY,
     MESES,
     MI_CHAT_ID,
     MODELOS,
     MODELOS_GROQ,
+    SPOTIFY_CLIENT_ID,
+    SPOTIFY_CLIENT_SECRET,
+    SPOTIFY_REDIRECT_URI,
 )
-from app.google_calendar import obtener_eventos_calendario, revisar_salud_apis
+from app.google_calendar import (
+    guardar_tokens_google,
+    obtener_eventos_calendario,
+    revisar_salud_apis,
+)
+from app.handler import procesar_y_responder
 from app.memory import guardar_estado, leer_estado
+from app.spotify import guardar_tokens_spotify
 from app.telegram import enviar_telegram
 from app.tools import crear_herramienta_tiempo
 
@@ -206,7 +221,9 @@ def generar_pildora_aleman_a1(palabras_vistas: list[str] | None = None) -> tuple
 
     # 1. Intento con Gemini
     for modelo in MODELOS:
-        for cliente in CLIENTES:
+        for idx, cliente in enumerate(CLIENTES):
+            if idx in claves_invalidas or enfriamiento_cuota.get((idx, modelo), 0) > time.monotonic():
+                continue
             try:
                 res = cliente.models.generate_content(model=modelo, contents=prompt)
                 candidato = (res.text or "").strip()
@@ -214,6 +231,13 @@ def generar_pildora_aleman_a1(palabras_vistas: list[str] | None = None) -> tuple
                     texto_generado = candidato
                     break
             except Exception as e:
+                err = str(e)
+                if "429" in err or "RESOURCE_EXHAUSTED" in err:
+                    enfriamiento_cuota[(idx, modelo)] = time.monotonic() + (
+                        3600 if "PerDay" in err else 65
+                    )
+                elif "504" in err or "DEADLINE_EXCEEDED" in err:
+                    enfriamiento_cuota[(idx, modelo)] = time.monotonic() + 90
                 print(f"Fallo píldora alemán con {modelo}: {e}")
         if texto_generado:
             break
@@ -254,6 +278,7 @@ def generar_pildora_aleman_a1(palabras_vistas: list[str] | None = None) -> tuple
     palabra_extraida = match.group(1).strip() if match else ""
     return texto_generado, palabra_extraida
 
+
 async def enviar_resumen_matutino():
     if not MI_CHAT_ID:
         print("MI_CHAT_ID no configurado; se omite el resumen diario.")
@@ -268,8 +293,8 @@ async def enviar_resumen_matutino():
     )
 
     consultar_tiempo = crear_herramienta_tiempo()
-    estado = await leer_estado(chat_id)
-    palabras_vistas = estado.get("aleman_vistas", [])
+    estado_usuario = await leer_estado(chat_id)
+    palabras_vistas = estado_usuario.get("aleman_vistas", [])
 
     tiempo_valencia, agenda_hoy, (informe_salud, hay_alertas), (pildora_de, palabra_nueva) = (
         await asyncio.gather(
@@ -305,15 +330,16 @@ async def enviar_resumen_matutino():
 
     if palabra_nueva and palabra_nueva not in palabras_vistas:
         palabras_vistas.append(palabra_nueva)
-        estado["aleman_vistas"] = palabras_vistas[-40:]
+        estado_usuario["aleman_vistas"] = palabras_vistas[-40:]
 
-    estado["historial"].append(
+    estado_usuario["historial"].append(
         {
             "role": "model",
             "text": f"[Resumen matutino — Píldora alemán A1]\n{pildora_de}",
         }
     )
-    await guardar_estado(chat_id, estado)
+    await guardar_estado(chat_id, estado_usuario)
+
 
 @app.post("/cron/resumen-diario")
 async def cron_resumen_diario(
