@@ -375,6 +375,7 @@ def revisar_salud_apis() -> tuple[str, list[str]]:
         _check_spotify,
         _check_gemini,
         _check_groq,
+        _check_statsfm,
     ]
     with ThreadPoolExecutor(max_workers=len(comprobaciones)) as pool:
         resultados = list(pool.map(lambda fn: fn(), comprobaciones))
@@ -396,6 +397,24 @@ def revisar_salud_apis() -> tuple[str, list[str]]:
 
     return "\n".join(lineas), alertas
 
+def _check_statsfm() -> dict:
+    usuario = getattr(config, "STATSFM_USER", "").strip()
+    if not usuario:
+        return {"servicio": "stats.fm", "ok": False, "alerta": True, "detalle": "Falta STATSFM_USER en Render."}
+    try:
+        res = httpx.get(
+            f"https://api.stats.fm/api/v1/users/{quote(usuario, safe='')}/top/tracks",
+            params={"range": "lifetime"},
+            headers={"User-Agent": "Mozilla/5.0 (compatible; TelegramPersonalBot/1.0)"},
+            timeout=8.0,
+        )
+        if res.status_code == 200:
+            return {"servicio": "stats.fm", "ok": True, "alerta": False, "detalle": f"Activo (@{usuario})."}
+        if res.status_code == 403:
+            return {"servicio": "stats.fm", "ok": False, "alerta": True, "detalle": "Estadísticas en privado (HTTP 403)."}
+        return {"servicio": "stats.fm", "ok": False, "alerta": True, "detalle": f"Error HTTP {res.status_code}."}
+    except Exception as e:
+        return {"servicio": "stats.fm", "ok": False, "alerta": True, "detalle": f"Sin conexión ({type(e).__name__})."}
 
 def _parsear_fecha(valor: str, fin_del_dia: bool = False) -> datetime | None:
     texto = (valor or "").strip()

@@ -4,6 +4,7 @@ import time
 from urllib.parse import quote
 import httpx
 
+from app.statsfm import obtener_estadisticas_statsfm
 from app.config import DIAS_SEMANA, MESES
 from app.google_calendar import obtener_eventos_calendario
 from app.spotify import (
@@ -333,6 +334,20 @@ def crear_herramienta_calendario(
 
     return consultar_calendario
 
+def crear_herramienta_statsfm(
+    avisar_estado: Callable[[str], None] | None = None,
+) -> Callable[[str, int], str]:
+    def consultar_estadisticas_statsfm(periodo: str = "semana", limite: int = 8) -> str:
+        """Consulta en stats.fm el ranking musical del usuario con el número exacto de reproducciones y minutos escuchados.
+        Valores válidos para periodo: 'semana' (últimos 7 días), 'mes' (4 semanas), '6meses' (6 meses) o 'historico' (todo el historial)."""
+        if avisar_estado:
+            avisar_estado("📊 Consultando reproducciones exactas en stats.fm...")
+        resultado = obtener_estadisticas_statsfm(periodo, limite)
+        if avisar_estado:
+            avisar_estado("✍️ Redactando respuesta...")
+        return resultado
+
+    return consultar_estadisticas_statsfm
 
 def obtener_herramientas(
     avisar_estado: Callable[[str], None] | None = None,
@@ -348,4 +363,5 @@ def obtener_herramientas(
         crear_herramienta_cola_spotify(avisar_estado),
         crear_herramienta_actual_spotify(avisar_estado),
         crear_herramienta_calendario(avisar_estado),
+        crear_herramienta_statsfm(avisar_estado),
     ]

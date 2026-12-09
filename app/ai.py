@@ -201,6 +201,27 @@ ESQUEMA_HERRAMIENTAS_GROQ = [
             },
         },
     },
+    {
+         "type": "function",
+         "function": {
+             "name": "consultar_estadisticas_statsfm",
+             "description": "Obtiene artistas y canciones más escuchadas en stats.fm con su número exacto de reproducciones y minutos escuchados.",
+             "parameters": {
+                 "type": "object",
+                 "properties": {
+                     "periodo": {
+                         "type": "string",
+                         "enum": ["semana", "mes", "6meses", "historico"],
+                         "description": "Periodo de consulta: 'semana' (7 días), 'mes' (4 semanas), '6meses' o 'historico' (total).",
+                     },
+                     "limite": {
+                         "type": "integer",
+                         "description": "Número de resultados por ranking (por defecto 8).",
+                     },
+                 },
+             },
+         },
+     },
 ]
 
 
