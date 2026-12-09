@@ -1,4 +1,3 @@
-import base64
 from collections.abc import Callable
 from datetime import datetime
 import json
@@ -29,7 +28,7 @@ def _log(mensaje: str) -> None:
 CLIENTES = [
     genai.Client(
         api_key=k,
-        http_options=types.HttpOptions(timeout=20_000),
+        http_options=types.HttpOptions(timeout=45_000),
     )
     for k in API_KEYS
 ]
@@ -37,16 +36,10 @@ CLIENTES = [
 enfriamiento_cuota: dict[tuple[int, str], float] = {}
 enfriamiento_groq: dict[str, float] = {}
 claves_invalidas: set[int] = set()
-_modelos_vision_groq_cache: list[str] | None = None
 
 MODELOS_WHISPER = [
     "whisper-large-v3-turbo",
     "whisper-large-v3",
-]
-
-MODELOS_VISION_GROQ = [
-    "meta-llama/llama-4-scout-17b-16e-instruct",
-    "meta-llama/llama-4-maverick-17b-128e-instruct",
 ]
 
 EXTENSIONES_AUDIO = {
@@ -330,119 +323,6 @@ def transcribir_audio_groq(
     return None
 
 
-def _descubrir_modelos_vision_groq(headers: dict) -> list[str]:
-    """Consulta el catálogo activo de Groq para detectar modelos multimodales disponibles."""
-    global _modelos_vision_groq_cache
-    if _modelos_vision_groq_cache is not None:
-        return _modelos_vision_groq_cache
-
-    try:
-        res = httpx.get(
-            "https://api.groq.com/openai/v1/models",
-            headers=headers,
-            timeout=10.0,
-        )
-        res.raise_for_status()
-        modelos_api = [m.get("id", "") for m in res.json().get("data", [])]
-        pistas_vision = ("vision", "scout", "maverick", "llava", "pixtral", "-vl")
-        detectados = [
-            m for m in modelos_api if any(p in m.lower() for p in pistas_vision)
-        ]
-        _log(f"Modelos vision detectados en Groq: {detectados}")
-        _modelos_vision_groq_cache = detectados
-        return detectados
-    except Exception as e:
-        _log(f"No se pudo listar modelos de Groq: {e}")
-        return []
-
-
-def analizar_imagen_groq(
-    img_bytes: bytes,
-    mime_type: str,
-    instruccion: str,
-    texto_historial: str,
-    estado: dict,
-    avisar_estado: Callable[[str], None] | None = None,
-) -> tuple[str | None, str]:
-    """Analiza una imagen usando los modelos multimodales de Groq como respaldo."""
-    if not GROQ_API_KEY:
-        _log("Groq Vision omitido: falta GROQ_API_KEY")
-        return None, "falta GROQ_API_KEY"
-
-    img_b64 = base64.b64encode(img_bytes).decode("utf-8")
-    data_url = f"data:{mime_type};base64,{img_b64}"
-    headers = {
-        "Authorization": f"Bearer {GROQ_API_KEY}",
-        "Content-Type": "application/json",
-    }
-
-    candidatos = list(_modelos_vision_groq_cache or MODELOS_VISION_GROQ)
-    ultimo_error = "sin modelos disponibles"
-    intentados: set[str] = set()
-    idx = 0
-
-    while idx < len(candidatos):
-        modelo = candidatos[idx]
-        idx += 1
-        if modelo in intentados:
-            continue
-        intentados.add(modelo)
-
-        if enfriamiento_groq.get(modelo, 0) > time.monotonic():
-            ultimo_error = f"{modelo} en enfriamiento"
-            continue
-
-        if avisar_estado:
-            avisar_estado(f"👁 Usando visión de respaldo Groq ({modelo.split('/')[-1]})...")
-        try:
-            payload = {
-                "model": modelo,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": instruccion},
-                            {"type": "image_url", "image_url": {"url": data_url}},
-                        ],
-                    }
-                ],
-                "temperature": 0.4,
-            }
-            res = httpx.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers=headers,
-                json=payload,
-                timeout=25.0,
-            )
-            res.raise_for_status()
-            texto_salida = limpiar_pensamiento(
-                res.json()["choices"][0]["message"].get("content") or ""
-            )
-            if es_respuesta_invalida(texto_salida):
-                raise ValueError(f"respuesta inválida de Groq Vision: {texto_salida[:80]}")
-
-            estado["historial"].append({"role": "user", "text": texto_historial})
-            estado["historial"].append({"role": "model", "text": texto_salida})
-            return texto_salida, ""
-        except httpx.HTTPStatusError as e:
-            cuerpo = e.response.text[:250]
-            ultimo_error = f"HTTP {e.response.status_code} ({modelo})"
-            _log(f"Fallo Groq Vision ({modelo}) [{e.response.status_code}]: {cuerpo}")
-            if e.response.status_code == 429:
-                enfriamiento_groq[modelo] = time.monotonic() + 60
-            elif e.response.status_code in (400, 404) and any(
-                k in cuerpo.lower() for k in ("not found", "decommissioned", "does not exist")
-            ):
-                for m_nuevo in _descubrir_modelos_vision_groq(headers):
-                    if m_nuevo not in intentados:
-                        candidatos.append(m_nuevo)
-        except Exception as e:
-            ultimo_error = f"{type(e).__name__}: {e}"
-            _log(f"Fallo Groq Vision ({modelo}): {e}")
-
-    return None, ultimo_error
-
-
 def generar_con_groq(
     texto_usuario: str,
     texto_historial: str,
@@ -537,17 +417,18 @@ def generar_respuesta_ia(
     estado: dict,
     avisar_estado: Callable[[str], None] | None = None,
 ) -> str:
+    tiene_media = isinstance(contenido, list)
+    turnos_previos = estado["historial"][-6:] if tiene_media else estado["historial"]
     historial_sdk = [
         types.Content(
             role=turno["role"],
             parts=[types.Part.from_text(text=turno["text"])],
         )
-        for turno in estado["historial"]
+        for turno in turnos_previos
     ]
 
     herramientas = obtener_herramientas(avisar_estado)
     instrucciones = construir_instrucciones(estado["recuerdos"])
-    tiene_media = isinstance(contenido, list)
     config = types.GenerateContentConfig(
         system_instruction=instrucciones,
         tools=None if tiene_media else herramientas,
@@ -556,7 +437,7 @@ def generar_respuesta_ia(
     ultimo_error_gemini = (
         "sin claves configuradas (API_KEYS)"
         if not CLIENTES
-        else "claves en enfriamiento temporal"
+        else "modelos en enfriamiento temporal"
     )
 
     for modelo in MODELOS:
@@ -576,21 +457,34 @@ def generar_respuesta_ia(
                 texto_salida = (respuesta.text or "").strip()
                 if es_respuesta_invalida(texto_salida):
                     raise ValueError(f"respuesta descartada por el modelo: {texto_salida[:80]}")
-                estado["historial"].append({"role": "user", "text": texto_historial})
+
+                historial_usuario = texto_historial
+                if tiene_media:
+                    match_trans = re.match(
+                        r"^\*{0,2}\[?Transcripci[oó]n:\s*(.+?)\]?\*{0,2}\s*\n*",
+                        texto_salida,
+                        flags=re.IGNORECASE,
+                    )
+                    if match_trans:
+                        transcripcion_literal = match_trans.group(1).strip().strip('"')
+                        texto_salida = texto_salida[match_trans.end():].strip()
+                        historial_usuario = f'[nota de voz]: "{transcripcion_literal}"'
+
+                estado["historial"].append({"role": "user", "text": historial_usuario})
                 estado["historial"].append({"role": "model", "text": texto_salida})
                 return texto_salida
             except Exception as e:
                 error_txt = str(e)
-                ultimo_error_gemini = f"{modelo}: {error_txt[:120]}"
+                ultimo_error_gemini = f"{modelo}: {error_txt[:140]}"
                 if "403" in error_txt or "PERMISSION_DENIED" in error_txt or "API_KEY_INVALID" in error_txt:
                     claves_invalidas.add(idx)
                 elif "429" in error_txt or "RESOURCE_EXHAUSTED" in error_txt:
                     pausa = 3600 if "PerDay" in error_txt else 65
                     enfriamiento_cuota[(idx, modelo)] = time.monotonic() + pausa
                 elif any(k in error_txt for k in ("504", "DEADLINE_EXCEEDED", "Timeout", "timed out")):
-                    enfriamiento_cuota[(idx, modelo)] = time.monotonic() + 90
+                    enfriamiento_cuota[(idx, modelo)] = time.monotonic() + 15
                 elif "503" in error_txt or "UNAVAILABLE" in error_txt:
-                    enfriamiento_cuota[(idx, modelo)] = time.monotonic() + 20
+                    enfriamiento_cuota[(idx, modelo)] = time.monotonic() + 15
                 _log(f"Fallo con {modelo} (clave #{idx + 1}): {e}")
 
     if isinstance(contenido, str):
@@ -614,7 +508,7 @@ def generar_respuesta_ia(
             if mime.startswith("audio/") and datos:
                 transcripcion = transcribir_audio_groq(datos, mime, avisar_estado)
                 if transcripcion:
-                    es_defecto = instruccion_extra == "Escucha este audio y responde a lo que digo."
+                    es_defecto = instruccion_extra.startswith("Escucha este audio")
                     texto_para_groq = (
                         transcripcion
                         if not instruccion_extra or es_defecto
@@ -631,21 +525,10 @@ def generar_respuesta_ia(
                     if respuesta_groq:
                         return respuesta_groq
 
-            if mime.startswith("image/") and datos:
-                respuesta_vision_groq, error_groq = analizar_imagen_groq(
-                    datos,
-                    mime,
-                    instruccion_extra or "Describe esta imagen y ayúdame con lo que aparezca.",
-                    texto_historial,
-                    estado,
-                    avisar_estado,
-                )
-                if respuesta_vision_groq:
-                    return respuesta_vision_groq
+            if mime.startswith("image/"):
                 return (
-                    "No pude analizar la imagen ahora mismo.\n"
-                    f"• **Gemini:** {ultimo_error_gemini}\n"
-                    f"• **Groq Vision:** {error_groq}"
+                    "No pude analizar la imagen ahora mismo porque los modelos de Gemini no respondieron "
+                    f"({ultimo_error_gemini}). Inténtalo de nuevo en unos segundos."
                 )
 
     return "Los servidores gratuitos de IA están saturados ahora mismo; inténtalo de nuevo en unos segundos."

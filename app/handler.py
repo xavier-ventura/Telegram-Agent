@@ -184,8 +184,14 @@ async def procesar_y_responder(chat_id: int, message: dict):
                         texto_historial = f"[{etiqueta} enviada] {instruccion}"
                         await progreso.actualizar("👀 Analizando la imagen...")
                 else:
-                    instruccion = texto or "Escucha este audio y responde a lo que digo."
-                    texto_historial = f"[{etiqueta} enviada] {instruccion}"
+                    nota_usuario = f" ({texto})" if texto else ""
+                    instruccion = (
+                        f"Escucha este audio{nota_usuario} y responde a lo que digo.\n"
+                        "En la primera línea escribe exactamente [Transcripción: ...] con las palabras literales "
+                        "que digo en el audio (en el idioma original y sin corregir errores), y a partir de la "
+                        "siguiente línea escribe tu respuesta."
+                    )
+                    texto_historial = f"[{etiqueta} enviada]"
                     await progreso.actualizar("🎧 Escuchando y procesando el audio...")
 
                 contenido = [types.Part.from_bytes(data=datos, mime_type=mime), instruccion]
