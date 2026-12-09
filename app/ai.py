@@ -253,6 +253,21 @@ def construir_instrucciones(recuerdos: list[str]) -> str:
         
     )
 
+def construir_prompt_foto_aleman(indicacion_usuario: str = "") -> str:
+    extra = (
+        f"\nIndicación adicional del alumno: {indicacion_usuario.strip()}"
+        if indicacion_usuario.strip()
+        else ""
+    )
+    return (
+        "Analiza esta imagen como un tutor de alemán de nivel A1.\n"
+        "Identifica entre 4 y 6 objetos, alimentos o elementos visibles más útiles para vocabulario cotidiano.\n"
+        "Para cada elemento, usa este formato exacto con viñetas y **negritas** (sin tablas ni guiones bajos _):\n"
+        "• **der/die/das Sustantivo** (pl. die Plural) — traducción al español\n"
+        "  Ejemplo: [frase corta en alemán A1 usando esa palabra] ([traducción])\n\n"
+        "Al final, añade una línea con **Mini-reto:** haciéndome una pregunta sencilla en alemán A1 sobre algo que aparezca en la foto."
+        f"{extra}"
+    )
 
 def limpiar_pensamiento(texto: str) -> str:
     """Elimina bloques <think>...</think> si un modelo de razonamiento los devuelve."""

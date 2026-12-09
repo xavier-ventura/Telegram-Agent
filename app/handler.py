@@ -1,8 +1,9 @@
 import asyncio
+import re
 import traceback
 from google.genai import types
 
-from app.ai import generar_respuesta_ia
+from app.ai import construir_prompt_foto_aleman, generar_respuesta_ia
 from app.config import GOOGLE_REDIRECT_URI, MAX_BYTES, MI_CHAT_ID, SPOTIFY_REDIRECT_URI
 from app.google_calendar import revisar_salud_apis
 from app.memory import guardar_estado, leer_estado
@@ -114,7 +115,8 @@ async def procesar_y_responder(chat_id: int, message: dict):
                         "• /estado — Revisar la salud y caducidad de todas las APIs\n"
                         "• /recuerda [dato] — Guardar un dato en memoria permanente\n"
                         "• /memoria — Ver tus recuerdos guardados\n"
-                        "• /reset — Reiniciar el historial de la conversación actual",
+                        "• /reset — Reiniciar el historial de la conversación actual\n"
+                        "• /de (en pie de foto) — Extraer vocabulario alemán A1 de una imagen",
                     )
                     return
 
@@ -151,6 +153,7 @@ async def procesar_y_responder(chat_id: int, message: dict):
 
             contenido = texto
             texto_historial = texto
+            es_modo_aleman_img = False
 
             if adjunto:
                 archivo, mime, etiqueta = adjunto
@@ -165,14 +168,27 @@ async def procesar_y_responder(chat_id: int, message: dict):
                     return
 
                 if etiqueta == "imagen":
-                    instruccion = texto or "Describe esta imagen y ayúdame con lo que aparezca."
-                    await progreso.actualizar("👀 Analizando la imagen...")
+                    texto_lower = texto.lower()
+                    es_modo_aleman_img = texto_lower.startswith(("/de", "/aleman", "/alemán")) or any(
+                        palabra in texto_lower for palabra in ("aleman", "alemán", "deutsch", "vocabulario")
+                    )
+                    if es_modo_aleman_img:
+                        nota_extra = re.sub(
+                            r"^/(?:de|aleman|alemán)\b", "", texto, flags=re.IGNORECASE
+                        ).strip()
+                        instruccion = construir_prompt_foto_aleman(nota_extra)
+                        texto_historial = f"[Foto enviada para vocabulario alemán A1] {nota_extra}".strip()
+                        await progreso.actualizar("🇩🇪 Extrayendo vocabulario alemán A1 de la imagen...")
+                    else:
+                        instruccion = texto or "Describe esta imagen y ayúdame con lo que aparezca."
+                        texto_historial = f"[{etiqueta} enviada] {instruccion}"
+                        await progreso.actualizar("👀 Analizando la imagen...")
                 else:
                     instruccion = texto or "Escucha este audio y responde a lo que digo."
+                    texto_historial = f"[{etiqueta} enviada] {instruccion}"
                     await progreso.actualizar("🎧 Escuchando y procesando el audio...")
 
                 contenido = [types.Part.from_bytes(data=datos, mime_type=mime), instruccion]
-                texto_historial = f"[{etiqueta} enviada] {instruccion}"
             else:
                 await progreso.actualizar("💭 Pensando respuesta...")
 
@@ -194,6 +210,16 @@ async def procesar_y_responder(chat_id: int, message: dict):
                 )
             except asyncio.TimeoutError:
                 respuesta_ia = "La respuesta tardó demasiado en generarse; vuelve a enviarme el mensaje."
+
+            if es_modo_aleman_img:
+                vistas = estado.get("aleman_vistas", [])
+                nuevas = re.findall(
+                    r"•\s*\*\*((?:der|die|das)\s+[A-ZÄÖÜ][a-zäöüß]+)\*\*", respuesta_ia
+                ) or re.findall(r"\b((?:der|die|das)\s+[A-ZÄÖÜ][a-zäöüß]+)", respuesta_ia)
+                for palabra in nuevas:
+                    if palabra not in vistas:
+                        vistas.append(palabra)
+                estado["aleman_vistas"] = vistas[-40:]
 
             await guardar_estado(chat_id, estado)
             await progreso.limpiar()
