@@ -746,8 +746,21 @@ def encolar_playlist_por_colaborador(
         )
 
         if solo_listar:
+            resumen_autores = []
+            for autor_id, canciones_autor in por_autor.items():
+                etiqueta = cache_usuarios.get(autor_id, autor_id)
+                alias = etiqueta[len(autor_id):].strip() if etiqueta.startswith(autor_id) else etiqueta
+                etiqueta_mostrar = f"{autor_id} ({alias})" if alias else autor_id
+                ejemplos = ", ".join(t for t, _ in canciones_autor[:3])
+                resumen_autores.append(
+                    f"• {etiqueta_mostrar} — {len(canciones_autor)} canciones (ej: {ejemplos})"
+                )
+            bloque_autores = "\n".join(resumen_autores)
             listado = "\n".join(f"• {titulo}" for titulo, _ in seleccion)
-            return f"Canciones en '{playlist_nombre_real}' ({len(coincidencias)} encontradas):\n{listado}"
+            return (
+                f"Colaboradores en '{playlist_nombre_real}':\n{bloque_autores}\n\n"
+                f"Muestra de canciones ({len(coincidencias)} en total):\n{listado}"
+            )
 
         params_disp, error_disp = _obtener_params_dispositivo(headers)
         if error_disp:
