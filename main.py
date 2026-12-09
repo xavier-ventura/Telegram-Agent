@@ -1,17 +1,31 @@
+import asyncio
+from datetime import datetime
+import hmac
+import traceback
 from urllib.parse import urlencode
-import httpx
-from fastapi import BackgroundTasks, FastAPI, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from zoneinfo import ZoneInfo
 
-from app.config import (SPOTIFY_CLIENT_ID, 
-                        SPOTIFY_CLIENT_SECRET, 
-                        SPOTIFY_REDIRECT_URI, 
-                        GOOGLE_CLIENT_ID, 
-                        GOOGLE_CLIENT_SECRET,
-                        GOOGLE_REDIRECT_URI)
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+import httpx
+
+from app.config import (
+    CRON_SECRET,
+    DIAS_SEMANA,
+    GOOGLE_CLIENT_ID,
+    GOOGLE_CLIENT_SECRET,
+    GOOGLE_REDIRECT_URI,
+    MESES,
+    MI_CHAT_ID,
+    SPOTIFY_CLIENT_ID,
+    SPOTIFY_CLIENT_SECRET,
+    SPOTIFY_REDIRECT_URI,
+)
+from app.google_calendar import guardar_tokens_google, obtener_eventos_calendario
 from app.handler import procesar_y_responder
 from app.spotify import guardar_tokens_spotify
-from app.google_calendar import guardar_tokens_google
+from app.telegram import enviar_telegram
+from app.tools import obtener_herramientas
 
 app = FastAPI(title="Agente IA Telegram")
 
@@ -39,6 +53,7 @@ async def spotify_login():
         }
     )
     return RedirectResponse(f"https://accounts.spotify.com/authorize?{params}")
+
 
 @app.get("/spotify/callback")
 async def spotify_callback(code: str | None = None, error: str | None = None):
@@ -72,6 +87,7 @@ async def recibir_mensaje(request: Request, background_tasks: BackgroundTasks):
     if message and "chat" in message:
         background_tasks.add_task(procesar_y_responder, message["chat"]["id"], message)
     return {"ok": True}
+
 
 @app.get("/google/login")
 async def google_login():
@@ -119,3 +135,62 @@ async def google_callback(code: str | None = None, error: str | None = None):
         "<h2>✅ Google Calendar vinculado correctamente.</h2>"
         "<p>Ya puedes cerrar esta pestaña y preguntarle a tu bot en Telegram por tus eventos y horarios.</p>"
     )
+
+
+async def enviar_resumen_matutino():
+    """Consulta la agenda de hoy y el tiempo en Valencia y lo envía por Telegram."""
+    try:
+        if not MI_CHAT_ID:
+            print("Cron cancelado: falta MI_CHAT_ID en las variables de entorno.")
+            return
+
+        zona = ZoneInfo("Europe/Madrid")
+        ahora = datetime.now(zona)
+        hoy_iso = ahora.strftime("%Y-%m-%d")
+        fecha_bonita = (
+            f"{DIAS_SEMANA[ahora.weekday()].capitalize()}, "
+            f"{ahora.day} de {MESES[ahora.month - 1]}"
+        )
+
+        mapa_tools = {fn.__name__: fn for fn in obtener_herramientas()}
+        fn_tiempo = mapa_tools.get("consultar_tiempo")
+
+        tarea_agenda = asyncio.to_thread(obtener_eventos_calendario, hoy_iso, hoy_iso)
+        tarea_tiempo = (
+            asyncio.to_thread(fn_tiempo, "Valencia")
+            if fn_tiempo
+            else asyncio.sleep(0, result="Servicio de tiempo no disponible.")
+        )
+        agenda, tiempo = await asyncio.gather(
+            tarea_agenda, tarea_tiempo, return_exceptions=True
+        )
+
+        if isinstance(agenda, Exception):
+            print(f"Error consultando agenda en cron: {agenda}")
+            agenda = "No se pudo consultar Google Calendar."
+        if isinstance(tiempo, Exception):
+            print(f"Error consultando tiempo en cron: {tiempo}")
+            tiempo = "No se pudo consultar el tiempo."
+
+        mensaje = (
+            f"☀️ **Buenos días — {fecha_bonita}**\n\n"
+            f"🌤 **Tiempo en Valencia**\n{tiempo}\n\n"
+            f"📅 **Tu agenda de hoy**\n{agenda}"
+        )
+        await enviar_telegram(int(MI_CHAT_ID), mensaje)
+    except Exception:
+        print(f"Error en enviar_resumen_matutino:\n{traceback.format_exc()}")
+
+
+@app.post("/cron/resumen-diario")
+async def cron_resumen_diario(
+    background_tasks: BackgroundTasks,
+    x_cron_secret: str | None = Header(default=None),
+):
+    if not CRON_SECRET:
+        raise HTTPException(status_code=500, detail="CRON_SECRET no configurado.")
+    if not x_cron_secret or not hmac.compare_digest(x_cron_secret, CRON_SECRET):
+        raise HTTPException(status_code=401, detail="No autorizado.")
+
+    background_tasks.add_task(enviar_resumen_matutino)
+    return {"ok": True, "status": "Resumen diario programado."}

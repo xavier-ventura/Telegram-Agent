@@ -5,12 +5,15 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 import httpx
 
+
 from app.config import (
     GOOGLE_CLIENT_ID,
     GOOGLE_CLIENT_SECRET,
     REDIS_TOKEN,
     REDIS_URL,
 )
+
+from app.config import DIAS_SEMANA, MESES
 
 CLAVE_REDIS_GOOGLE = "google_calendar_tokens"
 ZONA_MADRID = ZoneInfo("Europe/Madrid")
@@ -234,5 +237,14 @@ def obtener_eventos_calendario(
         return f"No tienes ningún evento en Google Calendar del {rango_txt}{filtro}."
 
     eventos_formateados.sort(key=lambda item: item[0])
-    lineas = [linea for _, linea in eventos_formateados[:35]]
-    return f"Eventos en Google Calendar ({rango_txt}):\n" + "\n".join(lineas)
+
+    por_dia: dict[str, list[str]] = {}
+    for clave, linea in eventos_formateados[:35]:
+        fecha_iso = clave[:10]
+        dt_dia = datetime.strptime(fecha_iso, "%Y-%m-%d")
+        cabecera = f"{DIAS_SEMANA[dt_dia.weekday()].capitalize()} {dt_dia.day} de {MESES[dt_dia.month - 1]}"
+        linea_limpia = linea.replace(f"- {fecha_iso} ", "- ", 1)
+        por_dia.setdefault(cabecera, []).append(linea_limpia)
+
+    bloques = [f"{dia}:\n" + "\n".join(evs) for dia, evs in por_dia.items()]
+    return f"Eventos en Google Calendar ({rango_txt}):\n\n" + "\n\n".join(bloques)
