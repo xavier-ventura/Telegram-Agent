@@ -625,7 +625,7 @@ def encolar_playlist_por_colaborador(
         mi_id = (me_data.get("id") or "").lower()
         mi_nombre = (me_data.get("display_name") or "").lower()
 
-        # Buscar la playlist en la biblioteca del usuario (priorizando coincidencia exacta)
+        # Buscar la playlist en la biblioteca del usuario
         buscado = nombre_playlist.strip().lower()
         playlist_id: str | None = None
         playlist_nombre_real = nombre_playlist.strip()
@@ -658,7 +658,7 @@ def encolar_playlist_por_colaborador(
         if not playlist_id:
             return f"No encontré ninguna playlist llamada '{nombre_playlist}' en tu Spotify."
 
-        # Recorrer pistas (compatible con /items y /tracks)
+        # Recorrer pistas (compatible con /tracks y /items)
         ruta_pistas = "tracks"
         url_tracks = f"https://api.spotify.com/v1/playlists/{playlist_id}/{ruta_pistas}?limit=100"
         res_prueba = http.get(url_tracks, headers=headers)
@@ -676,7 +676,8 @@ def encolar_playlist_por_colaborador(
             return f"Error leyendo '{playlist_nombre_real}' ({res_prueba.status_code}): {res_prueba.text[:150]}"
 
         cache_usuarios: dict[str, str] = {mi_id: f"{mi_id} {mi_nombre}".strip()}
-        coincidencias: list[tuple[str, str]] = []
+        por_autor: dict[str, list[tuple[str, str]]] = {}
+        todas: list[tuple[str, str]] = []
         datos_tr = res_prueba.json()
 
         while True:
@@ -686,24 +687,24 @@ def encolar_playlist_por_colaborador(
                 if not uri.startswith("spotify:track:"):
                     continue
 
-                autor_id = ((item.get("added_by") or {}).get("id") or "").lower()
-                if filtro_usuario:
-                    if autor_id not in cache_usuarios and autor_id:
+                added_by = item.get("added_by") or {}
+                autor_id = (added_by.get("id") or "desconocido").lower()
+                nombre_inline = (added_by.get("display_name") or "").strip()
+
+                if autor_id not in cache_usuarios:
+                    if nombre_inline:
+                        cache_usuarios[autor_id] = f"{autor_id} {nombre_inline.lower()}".strip()
+                    elif autor_id and autor_id != "desconocido":
                         res_u = http.get(f"https://api.spotify.com/v1/users/{autor_id}", headers=headers)
                         nombre_u = res_u.json().get("display_name", "") if res_u.status_code == 200 else ""
-                        cache_usuarios[autor_id] = f"{autor_id} {nombre_u}".lower().strip()
-
-                    etiqueta_autor = cache_usuarios.get(autor_id, autor_id)
-                    es_mio = (
-                        filtro_usuario in ("yo", "mi", "mí", "mias", "mías", "xavi")
-                        and autor_id == mi_id
-                    )
-                    if not es_mio and filtro_usuario not in etiqueta_autor:
-                        continue
+                        cache_usuarios[autor_id] = f"{autor_id} {(nombre_u or '').lower()}".strip()
+                    else:
+                        cache_usuarios[autor_id] = autor_id
 
                 artistas = ", ".join(a.get("name", "") for a in (track.get("artists") or []))
                 titulo = f"{artistas} - {track.get('name', 'Sin título')}"
-                coincidencias.append((titulo, uri))
+                todas.append((titulo, uri))
+                por_autor.setdefault(autor_id, []).append((titulo, uri))
 
             siguiente = datos_tr.get("next")
             if not siguiente:
@@ -713,9 +714,30 @@ def encolar_playlist_por_colaborador(
                 break
             datos_tr = res_sig.json()
 
+        if not filtro_usuario:
+            coincidencias = todas
+        else:
+            coincidencias = []
+            es_alias_mio = filtro_usuario in ("yo", "mi", "mí", "mias", "mías", "xavi")
+            for autor_id, canciones_autor in por_autor.items():
+                etiqueta = cache_usuarios.get(autor_id, autor_id)
+                if (es_alias_mio and autor_id == mi_id) or (filtro_usuario in etiqueta):
+                    coincidencias.extend(canciones_autor)
+
         if not coincidencias:
-            quien = f" añadidas por '{añadido_por}'" if añadido_por else ""
-            return f"No encontré canciones{quien} en la playlist '{playlist_nombre_real}'."
+            resumen_autores = []
+            for autor_id, canciones_autor in por_autor.items():
+                etiqueta = cache_usuarios.get(autor_id, autor_id)
+                ejemplos = ", ".join(t for t, _ in canciones_autor[:2])
+                resumen_autores.append(
+                    f"• {etiqueta} ({len(canciones_autor)} canciones; ej: {ejemplos})"
+                )
+            detalle_autores = "\n".join(resumen_autores) or "Sin datos de colaboradores."
+            return (
+                f"No encontré coincidencia exacta para '{añadido_por}' en '{playlist_nombre_real}'. "
+                f"Estos son los colaboradores que aparecen en la playlist (puedes usar su ID como 'anadido_por'):\n"
+                f"{detalle_autores}"
+            )
 
         seleccion = (
             random.sample(coincidencias, limite)
