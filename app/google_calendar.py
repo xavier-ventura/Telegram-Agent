@@ -5,6 +5,7 @@ import time
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 import httpx
+import os
 
 import app.config as config
 from app.config import (
@@ -271,13 +272,35 @@ def _check_spotify() -> dict:
 
 
 def _check_gemini() -> dict:
-    claves = list(getattr(config, "GEMINI_API_KEYS", []) or [])
-    clave_unica = getattr(config, "GEMINI_API_KEY", "")
-    if clave_unica and clave_unica not in claves:
-        claves.insert(0, clave_unica)
+    claves: list[str] = []
+    posibles_nombres = (
+        "GEMINI_API_KEY",
+        "GEMINI_API_KEYS",
+        "CLAVES_GEMINI",
+        "GEMINI_KEYS",
+        "GOOGLE_API_KEY",
+    )
+    for nombre in posibles_nombres:
+        valor = getattr(config, nombre, None)
+        if isinstance(valor, str) and valor.strip() and valor.strip() not in claves:
+            claves.append(valor.strip())
+        elif isinstance(valor, (list, tuple)):
+            for item in valor:
+                if isinstance(item, str) and item.strip() and item.strip() not in claves:
+                    claves.append(item.strip())
+
+    for env_var in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        val_env = os.getenv(env_var, "").strip()
+        if val_env and val_env not in claves:
+            claves.append(val_env)
 
     if not claves:
-        return {"servicio": "Google Gemini", "ok": False, "alerta": True, "detalle": "No hay GEMINI_API_KEY configurada."}
+        return {
+            "servicio": "Google Gemini",
+            "ok": False,
+            "alerta": True,
+            "detalle": "No hay clave de Gemini configurada en Render.",
+        }
 
     validas = 0
     fallidas = []
