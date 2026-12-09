@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import json
 import time
@@ -5,30 +6,47 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 import httpx
 
-
+import app.config as config
 from app.config import (
+    DIAS_SEMANA,
     GOOGLE_CLIENT_ID,
     GOOGLE_CLIENT_SECRET,
+    GROQ_API_KEY,
+    MESES,
     REDIS_TOKEN,
     REDIS_URL,
+    SPOTIFY_CLIENT_ID,
+    SPOTIFY_CLIENT_SECRET,
+    TELEGRAM_TOKEN,
 )
-
-from app.config import DIAS_SEMANA, MESES
+import app.spotify as spotify_mod
 
 CLAVE_REDIS_GOOGLE = "google_calendar_tokens"
 ZONA_MADRID = ZoneInfo("Europe/Madrid")
+UMBRAL_ALERTA_SEGUNDOS = 48 * 3600  # Avisa si quedan menos de 48 horas
 cache_tokens_google: dict = {}
 
 
 async def guardar_tokens_google(datos_token: dict):
-    """Guarda access_token y refresh_token de Google en memoria y Upstash Redis."""
+    """Guarda access_token, refresh_token y caducidades en memoria y Upstash Redis."""
     global cache_tokens_google
     ahora = time.time()
     previo = _leer_tokens_sync()
+
+    refresh_expires_in = datos_token.get("refresh_token_expires_in")
+    if refresh_expires_in is not None:
+        refresh_expires_at = ahora + int(refresh_expires_in)
+    elif datos_token.get("refresh_token"):
+        # Si Google entrega un nuevo refresh_token sin caducidad, la app está en Producción
+        refresh_expires_at = None
+    else:
+        refresh_expires_at = previo.get("refresh_expires_at")
+
     tokens = {
         "access_token": datos_token["access_token"],
         "refresh_token": datos_token.get("refresh_token") or previo.get("refresh_token"),
         "expires_at": ahora + int(datos_token.get("expires_in", 3600)) - 60,
+        "refresh_expires_at": refresh_expires_at,
     }
     cache_tokens_google = tokens
 
@@ -80,7 +98,7 @@ def _guardar_tokens_sync(tokens: dict):
             print(f"Aviso guardando tokens renovados de Google Calendar: {e}")
 
 
-def obtener_access_token_google() -> str | None:
+def obtener_access_token_google(forzar_refresco: bool = False) -> str | None:
     """Devuelve un access_token válido de Google Calendar, renovándolo si caducó."""
     if not GOOGLE_CLIENT_ID or not GOOGLE_CLIENT_SECRET:
         return None
@@ -89,7 +107,11 @@ def obtener_access_token_google() -> str | None:
     if not tokens.get("refresh_token"):
         return None
 
-    if tokens.get("access_token") and tokens.get("expires_at", 0) > time.time():
+    if (
+        not forzar_refresco
+        and tokens.get("access_token")
+        and tokens.get("expires_at", 0) > time.time()
+    ):
         return tokens["access_token"]
 
     res = httpx.post(
@@ -104,15 +126,252 @@ def obtener_access_token_google() -> str | None:
     )
     if res.status_code != 200:
         print(f"Error renovando token de Google Calendar ({res.status_code}): {res.text}")
+        if "invalid_grant" in res.text:
+            tokens["access_token"] = ""
+            tokens["ultimo_error"] = "invalid_grant"
+            _guardar_tokens_sync(tokens)
         return None
 
     nuevo = res.json()
+    ahora = time.time()
     tokens["access_token"] = nuevo["access_token"]
     if nuevo.get("refresh_token"):
         tokens["refresh_token"] = nuevo["refresh_token"]
-    tokens["expires_at"] = time.time() + int(nuevo.get("expires_in", 3600)) - 60
+    if nuevo.get("refresh_token_expires_in") is not None:
+        tokens["refresh_expires_at"] = ahora + int(nuevo["refresh_token_expires_in"])
+    tokens["expires_at"] = ahora + int(nuevo.get("expires_in", 3600)) - 60
+    tokens.pop("ultimo_error", None)
     _guardar_tokens_sync(tokens)
     return tokens["access_token"]
+
+
+def _formatear_duracion(segundos: float) -> str:
+    horas_totales = max(1, int(segundos // 3600))
+    dias, horas = divmod(horas_totales, 24)
+    if dias > 0:
+        return f"{dias}d {horas}h"
+    return f"{horas}h"
+
+
+def verificar_salud_google_calendar() -> dict:
+    """Comprueba la validez del refresh_token de Google Calendar y su fecha de caducidad."""
+    if not GOOGLE_CLIENT_ID or not GOOGLE_CLIENT_SECRET:
+        return {
+            "servicio": "Google Calendar",
+            "ok": False,
+            "alerta": True,
+            "detalle": "Faltan credenciales en Render.",
+        }
+
+    tokens = _leer_tokens_sync()
+    if not tokens.get("refresh_token"):
+        return {
+            "servicio": "Google Calendar",
+            "ok": False,
+            "alerta": True,
+            "detalle": "No vinculado — envía /calendar.",
+        }
+
+    token = obtener_access_token_google(forzar_refresco=True)
+    tokens = _leer_tokens_sync()
+
+    if not token:
+        motivo = (
+            "Refresh token caducado o revocado (invalid_grant)"
+            if tokens.get("ultimo_error") == "invalid_grant"
+            else "No se pudo renovar el token"
+        )
+        return {
+            "servicio": "Google Calendar",
+            "ok": False,
+            "alerta": True,
+            "detalle": f"{motivo} — envía /calendar.",
+        }
+
+    refresh_expires_at = tokens.get("refresh_expires_at")
+    if refresh_expires_at:
+        restante = refresh_expires_at - time.time()
+        if restante <= 0:
+            return {
+                "servicio": "Google Calendar",
+                "ok": False,
+                "alerta": True,
+                "detalle": "Refresh token caducado — envía /calendar.",
+            }
+        duracion = _formatear_duracion(restante)
+        if restante < UMBRAL_ALERTA_SEGUNDOS:
+            return {
+                "servicio": "Google Calendar",
+                "ok": True,
+                "alerta": True,
+                "detalle": f"Activo, pero caduca en {duracion} — envía /calendar pronto.",
+            }
+        return {
+            "servicio": "Google Calendar",
+            "ok": True,
+            "alerta": False,
+            "detalle": f"Activo (caduca en {duracion}).",
+        }
+
+    return {
+        "servicio": "Google Calendar",
+        "ok": True,
+        "alerta": False,
+        "detalle": "Activo (sesión permanente).",
+    }
+
+
+def _check_telegram() -> dict:
+    if not TELEGRAM_TOKEN:
+        return {"servicio": "Telegram", "ok": False, "alerta": True, "detalle": "Falta TELEGRAM_TOKEN."}
+    try:
+        res = httpx.get(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getMe", timeout=8.0)
+        if res.status_code == 200 and res.json().get("ok"):
+            usuario = res.json().get("result", {}).get("username", "bot")
+            return {"servicio": "Telegram", "ok": True, "alerta": False, "detalle": f"Activo (@{usuario})."}
+        return {"servicio": "Telegram", "ok": False, "alerta": True, "detalle": f"Error HTTP {res.status_code}."}
+    except Exception as e:
+        return {"servicio": "Telegram", "ok": False, "alerta": True, "detalle": f"Sin conexión ({type(e).__name__})."}
+
+
+def _check_redis() -> dict:
+    if not REDIS_URL or not REDIS_TOKEN:
+        return {"servicio": "Upstash Redis", "ok": False, "alerta": True, "detalle": "Faltan REDIS_URL/REDIS_TOKEN."}
+    try:
+        res = httpx.post(
+            REDIS_URL,
+            headers={"Authorization": f"Bearer {REDIS_TOKEN}"},
+            json=["PING"],
+            timeout=8.0,
+        )
+        if res.status_code == 200 and res.json().get("result") == "PONG":
+            return {"servicio": "Upstash Redis", "ok": True, "alerta": False, "detalle": "Activo (PONG)."}
+        return {"servicio": "Upstash Redis", "ok": False, "alerta": True, "detalle": f"Error HTTP {res.status_code}."}
+    except Exception as e:
+        return {"servicio": "Upstash Redis", "ok": False, "alerta": True, "detalle": f"Sin conexión ({type(e).__name__})."}
+
+
+def _check_spotify() -> dict:
+    if not SPOTIFY_CLIENT_ID or not SPOTIFY_CLIENT_SECRET:
+        return {"servicio": "Spotify", "ok": False, "alerta": True, "detalle": "Faltan credenciales en Render."}
+    try:
+        fn_token = getattr(spotify_mod, "obtener_access_token_spotify", None)
+        if callable(fn_token):
+            token = fn_token()
+            if token:
+                return {"servicio": "Spotify", "ok": True, "alerta": False, "detalle": "Activo."}
+            return {"servicio": "Spotify", "ok": False, "alerta": True, "detalle": "No vinculado o caducado — envía /spotify."}
+
+        res_txt = spotify_mod.ver_reproduccion_actual_spotify().lower()
+        if any(p in res_txt for p in ("no está vinculado", "vincular", "/spotify", "caducado", "error")):
+            return {"servicio": "Spotify", "ok": False, "alerta": True, "detalle": "Requiere autorización — envía /spotify."}
+        return {"servicio": "Spotify", "ok": True, "alerta": False, "detalle": "Activo."}
+    except Exception as e:
+        return {"servicio": "Spotify", "ok": False, "alerta": True, "detalle": f"Fallo al comprobar ({type(e).__name__})."}
+
+
+def _check_gemini() -> dict:
+    claves = list(getattr(config, "GEMINI_API_KEYS", []) or [])
+    clave_unica = getattr(config, "GEMINI_API_KEY", "")
+    if clave_unica and clave_unica not in claves:
+        claves.insert(0, clave_unica)
+
+    if not claves:
+        return {"servicio": "Google Gemini", "ok": False, "alerta": True, "detalle": "No hay GEMINI_API_KEY configurada."}
+
+    validas = 0
+    fallidas = []
+    for idx, clave in enumerate(claves, start=1):
+        try:
+            res = httpx.get(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                params={"key": clave},
+                timeout=8.0,
+            )
+            if res.status_code == 200:
+                validas += 1
+            else:
+                fallidas.append(f"#{idx} (HTTP {res.status_code})")
+        except Exception:
+            fallidas.append(f"#{idx} (red)")
+
+    if validas == len(claves):
+        return {
+            "servicio": "Google Gemini",
+            "ok": True,
+            "alerta": False,
+            "detalle": f"Activo ({validas}/{len(claves)} clave(s) válida(s)).",
+        }
+    if validas > 0:
+        return {
+            "servicio": "Google Gemini",
+            "ok": True,
+            "alerta": True,
+            "detalle": f"Parcial: {validas}/{len(claves)} válidas; fallan {', '.join(fallidas)}.",
+        }
+    return {
+        "servicio": "Google Gemini",
+        "ok": False,
+        "alerta": True,
+        "detalle": f"Sin claves válidas ({', '.join(fallidas)}).",
+    }
+
+
+def _check_groq() -> dict:
+    if not GROQ_API_KEY:
+        return {"servicio": "Groq (Respaldo/Whisper)", "ok": False, "alerta": True, "detalle": "Falta GROQ_API_KEY."}
+    try:
+        res = httpx.get(
+            "https://api.groq.com/openai/v1/models",
+            headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+            timeout=8.0,
+        )
+        if res.status_code == 200:
+            return {"servicio": "Groq (Respaldo/Whisper)", "ok": True, "alerta": False, "detalle": "Activo."}
+        return {
+            "servicio": "Groq (Respaldo/Whisper)",
+            "ok": False,
+            "alerta": True,
+            "detalle": f"Clave inválida o error (HTTP {res.status_code}).",
+        }
+    except Exception as e:
+        return {
+            "servicio": "Groq (Respaldo/Whisper)",
+            "ok": False,
+            "alerta": True,
+            "detalle": f"Sin conexión ({type(e).__name__}).",
+        }
+
+
+def revisar_salud_apis() -> tuple[str, list[str]]:
+    """Revisa todas las APIs en paralelo. Devuelve (informe_completo, lista_alertas)."""
+    comprobaciones = [
+        _check_telegram,
+        _check_redis,
+        verificar_salud_google_calendar,
+        _check_spotify,
+        _check_gemini,
+        _check_groq,
+    ]
+    with ThreadPoolExecutor(max_workers=len(comprobaciones)) as pool:
+        resultados = list(pool.map(lambda fn: fn(), comprobaciones))
+
+    lineas = ["🩺 **Estado de las APIs y servicios**\n"]
+    alertas: list[str] = []
+
+    for r in resultados:
+        if not r["ok"]:
+            icono = "❌"
+        elif r["alerta"]:
+            icono = "⚠️"
+        else:
+            icono = "✅"
+
+        lineas.append(f"{icono} **{r['servicio']}:** {r['detalle']}")
+        if r["alerta"]:
+            alertas.append(f"**{r['servicio']}:** {r['detalle']}")
+
+    return "\n".join(lineas), alertas
 
 
 def _parsear_fecha(valor: str, fin_del_dia: bool = False) -> datetime | None:
@@ -120,7 +379,7 @@ def _parsear_fecha(valor: str, fin_del_dia: bool = False) -> datetime | None:
     if not texto:
         return None
     try:
-        if len(texto) == 10:  # Formato YYYY-MM-DD
+        if len(texto) == 10:
             dt = datetime.strptime(texto, "%Y-%m-%d").replace(tzinfo=ZONA_MADRID)
             if fin_del_dia:
                 dt = dt.replace(hour=23, minute=59, second=59)
@@ -134,7 +393,6 @@ def _parsear_fecha(valor: str, fin_del_dia: bool = False) -> datetime | None:
 
 
 def _formatear_evento(ev: dict, nombre_cal: str) -> tuple[str, str]:
-    """Devuelve (clave_ordenacion, linea_legible) para un evento de Google Calendar."""
     titulo = ev.get("summary") or "(Sin título)"
     inicio = ev.get("start") or {}
     fin = ev.get("end") or {}
@@ -180,7 +438,6 @@ def obtener_eventos_calendario(
 
     headers = {"Authorization": f"Bearer {token}"}
 
-    # 1. Obtener calendarios activos del usuario (principal + secundarios seleccionados)
     calendarios = [{"id": "primary", "summary": ""}]
     res_cals = httpx.get(
         "https://www.googleapis.com/calendar/v3/users/me/calendarList",
@@ -204,7 +461,6 @@ def obtener_eventos_calendario(
         if seleccionados:
             calendarios = seleccionados[:8]
 
-    # 2. Consultar eventos en el rango solicitado
     eventos_formateados: list[tuple[str, str]] = []
     params = {
         "timeMin": dt_inicio.isoformat(),

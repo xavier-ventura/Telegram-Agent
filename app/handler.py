@@ -3,7 +3,8 @@ import traceback
 from google.genai import types
 
 from app.ai import generar_respuesta_ia
-from app.config import MAX_BYTES, MI_CHAT_ID, SPOTIFY_REDIRECT_URI, GOOGLE_REDIRECT_URI
+from app.config import GOOGLE_REDIRECT_URI, MAX_BYTES, MI_CHAT_ID, SPOTIFY_REDIRECT_URI
+from app.google_calendar import revisar_salud_apis
 from app.memory import guardar_estado, leer_estado
 from app.spotify import controlar_reproduccion_spotify
 from app.telegram import (
@@ -56,7 +57,7 @@ async def procesar_y_responder(chat_id: int, message: dict):
         async with lock:
             if not adjunto and (
                 texto.startswith("/recuerda ")
-                or comando in ("/memoria", "/reset", "/spotify", "/calendar", "/help", "/comandos")
+                or comando in ("/memoria", "/reset", "/spotify", "/calendar", "/estado", "/help", "/comandos")
                 or comando in COMANDOS_SPOTIFY
             ):
                 if comando in COMANDOS_SPOTIFY:
@@ -98,6 +99,11 @@ async def procesar_y_responder(chat_id: int, message: dict):
                         )
                     return
 
+                if comando == "/estado":
+                    informe, _ = await asyncio.to_thread(revisar_salud_apis)
+                    await enviar_telegram(chat_id, informe)
+                    return
+
                 if comando in ("/help", "/comandos"):
                     await enviar_telegram(
                         chat_id,
@@ -105,6 +111,7 @@ async def procesar_y_responder(chat_id: int, message: dict):
                         "• /pausa, /reanudar, /siguiente, /anterior — Control rápido de Spotify\n"
                         "• /spotify — Vincular o renovar permisos de Spotify\n"
                         "• /calendar — Vincular o renovar permisos de Google Calendar\n"
+                        "• /estado — Revisar la salud y caducidad de todas las APIs\n"
                         "• /recuerda [dato] — Guardar un dato en memoria permanente\n"
                         "• /memoria — Ver tus recuerdos guardados\n"
                         "• /reset — Reiniciar el historial de la conversación actual",
@@ -135,18 +142,6 @@ async def procesar_y_responder(chat_id: int, message: dict):
                     await enviar_telegram(
                         chat_id,
                         "Historial de conversación reiniciado (tu perfil y recuerdos siguen intactos).",
-                    )
-                    return
-
-                if comando in ("/help", "/comandos"):
-                    await enviar_telegram(
-                        chat_id,
-                        "Comandos directos disponibles:\n"
-                        "• /pausa, /reanudar, /siguiente, /anterior — Control rápido de Spotify\n"
-                        "• /spotify — Vincular o renovar permisos de Spotify\n"
-                        "• /recuerda <dato> — Guardar un dato en memoria permanente\n"
-                        "• /memoria — Ver tus recuerdos guardados\n"
-                        "• /reset — Reiniciar el historial de la conversación actual",
                     )
                     return
 

@@ -21,11 +21,16 @@ from app.config import (
     SPOTIFY_CLIENT_SECRET,
     SPOTIFY_REDIRECT_URI,
 )
-from app.google_calendar import guardar_tokens_google, obtener_eventos_calendario
 from app.handler import procesar_y_responder
 from app.spotify import guardar_tokens_spotify
 from app.telegram import enviar_telegram
 from app.tools import obtener_herramientas
+
+from app.google_calendar import (
+    guardar_tokens_google,
+    obtener_eventos_calendario,
+    revisar_salud_apis,
+)
 
 app = FastAPI(title="Agente IA Telegram")
 
@@ -138,7 +143,7 @@ async def google_callback(code: str | None = None, error: str | None = None):
 
 
 async def enviar_resumen_matutino():
-    """Consulta la agenda de hoy y el tiempo en Valencia y lo envía por Telegram."""
+    """Consulta la agenda de hoy, el tiempo en Valencia y alerta si alguna API falla o caduca."""
     try:
         if not MI_CHAT_ID:
             print("Cron cancelado: falta MI_CHAT_ID en las variables de entorno.")
@@ -161,8 +166,10 @@ async def enviar_resumen_matutino():
             if fn_tiempo
             else asyncio.sleep(0, result="Servicio de tiempo no disponible.")
         )
-        agenda, tiempo = await asyncio.gather(
-            tarea_agenda, tarea_tiempo, return_exceptions=True
+        tarea_salud = asyncio.to_thread(revisar_salud_apis)
+
+        agenda, tiempo, salud = await asyncio.gather(
+            tarea_agenda, tarea_tiempo, tarea_salud, return_exceptions=True
         )
 
         if isinstance(agenda, Exception):
@@ -172,25 +179,22 @@ async def enviar_resumen_matutino():
             print(f"Error consultando tiempo en cron: {tiempo}")
             tiempo = "No se pudo consultar el tiempo."
 
+        bloque_alertas = ""
+        if isinstance(salud, Exception):
+            print(f"Error comprobando salud de APIs en cron: {salud}")
+        else:
+            _, alertas = salud
+            if alertas:
+                bloque_alertas = "\n\n⚠️ **Alertas de APIs**\n" + "\n".join(
+                    f"• {a}" for a in alertas
+                )
+
         mensaje = (
             f"☀️ **Buenos días — {fecha_bonita}**\n\n"
             f"🌤 **Tiempo en Valencia**\n{tiempo}\n\n"
             f"📅 **Tu agenda de hoy**\n{agenda}"
+            f"{bloque_alertas}"
         )
         await enviar_telegram(int(MI_CHAT_ID), mensaje)
     except Exception:
         print(f"Error en enviar_resumen_matutino:\n{traceback.format_exc()}")
-
-
-@app.post("/cron/resumen-diario")
-async def cron_resumen_diario(
-    background_tasks: BackgroundTasks,
-    x_cron_secret: str | None = Header(default=None),
-):
-    if not CRON_SECRET:
-        raise HTTPException(status_code=500, detail="CRON_SECRET no configurado.")
-    if not x_cron_secret or not hmac.compare_digest(x_cron_secret, CRON_SECRET):
-        raise HTTPException(status_code=401, detail="No autorizado.")
-
-    background_tasks.add_task(enviar_resumen_matutino)
-    return {"ok": True, "status": "Resumen diario programado."}
