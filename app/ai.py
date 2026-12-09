@@ -231,14 +231,17 @@ ESQUEMA_HERRAMIENTAS_GROQ = [
         "type": "function",
         "function": {
             "name": "encolar_playlist_colaborador",
-            "description": "Busca una playlist en Spotify, filtra canciones por quien las añadió y las pone en la cola.",
+            "description": "Busca una playlist en Spotify, muestra los colaboradores con sus IDs de usuario (si anadido_por='' y solo_listar=True) o filtra canciones por quien las añadió para ponerlas en la cola.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "nombre_playlist": {"type": "string", "description": "Nombre de la playlist."},
-                    "anadido_por": {"type": "string", "description": "Usuario que añadió las canciones (ej. 'Xavi' o 'yo')."},
+                    "anadido_por": {
+                        "type": "string",
+                        "description": "Usuario o ID de Spotify que añadió las canciones (ej. 'Xavi', 'yo' o un ID guardado en recuerdos). Déjalo vacío junto con solo_listar=True para ver los IDs de colaboradores.",
+                    },
                     "limite": {"type": "integer", "description": "Máximo de canciones a encolar (por defecto 10)."},
-                    "solo_listar": {"type": "boolean", "description": "Si es true, solo lista sin encolar."},
+                    "solo_listar": {"type": "boolean", "description": "Si es true, lista colaboradores/IDs y canciones sin encolar."},
                 },
                 "required": ["nombre_playlist"],
             },
