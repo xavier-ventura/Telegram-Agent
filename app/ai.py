@@ -227,6 +227,23 @@ ESQUEMA_HERRAMIENTAS_GROQ = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "encolar_playlist_colaborador",
+            "description": "Busca una playlist en Spotify, filtra canciones por quien las añadió y las pone en la cola.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "nombre_playlist": {"type": "string", "description": "Nombre de la playlist."},
+                    "anadido_por": {"type": "string", "description": "Usuario que añadió las canciones (ej. 'Xavi' o 'yo')."},
+                    "limite": {"type": "integer", "description": "Máximo de canciones a encolar (por defecto 10)."},
+                    "solo_listar": {"type": "boolean", "description": "Si es true, solo lista sin encolar."},
+                },
+                "required": ["nombre_playlist"],
+            },
+        },
+    },
 ]
 
 
@@ -418,6 +435,12 @@ def generar_respuesta_ia(
     avisar_estado: Callable[[str], None] | None = None,
 ) -> str:
     tiene_media = isinstance(contenido, list)
+    es_imagen = tiene_media and any(
+        isinstance(p, types.Part)
+        and p.inline_data
+        and (p.inline_data.mime_type or "").startswith("image/")
+        for p in contenido
+    )
     turnos_previos = estado["historial"][-6:] if tiene_media else estado["historial"]
     historial_sdk = [
         types.Content(
@@ -431,7 +454,7 @@ def generar_respuesta_ia(
     instrucciones = construir_instrucciones(estado["recuerdos"])
     config = types.GenerateContentConfig(
         system_instruction=instrucciones,
-        tools=None if tiene_media else herramientas,
+        tools=None if es_imagen else herramientas,
     )
     intento = 0
     ultimo_error_gemini = (
@@ -461,7 +484,7 @@ def generar_respuesta_ia(
                 historial_usuario = texto_historial
                 if tiene_media:
                     match_trans = re.match(
-                        r"^\*{0,2}\[?Transcripci[oó]n:\s*(.+?)\]?\*{0,2}\s*\n*",
+                        r"^\*{0,2}\[?Transcripci[oó]n:\s*(.+?)\]?\*{0,2}\s*(?:\n+|$)",
                         texto_salida,
                         flags=re.IGNORECASE,
                     )

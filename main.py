@@ -58,6 +58,7 @@ async def spotify_login():
             "scope": (
                 "user-modify-playback-state user-read-playback-state "
                 "user-read-currently-playing user-top-read user-read-recently-played "
+                "playlist-read-private playlist-read-collaborative "
                 "playlist-modify-private playlist-modify-public"
             ),
         }
@@ -237,7 +238,7 @@ def generar_pildora_aleman_a1(palabras_vistas: list[str] | None = None) -> tuple
                         3600 if "PerDay" in err else 65
                     )
                 elif "504" in err or "DEADLINE_EXCEEDED" in err:
-                    enfriamiento_cuota[(idx, modelo)] = time.monotonic() + 90
+                    enfriamiento_cuota[(idx, modelo)] = time.monotonic() + 15
                 print(f"Fallo píldora alemán con {modelo}: {e}")
         if texto_generado:
             break

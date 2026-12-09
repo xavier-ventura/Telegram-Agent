@@ -1,4 +1,5 @@
 import json
+import random
 import time
 import httpx
 
@@ -596,3 +597,159 @@ def ver_reproduccion_actual_spotify() -> str:
         f"- Dispositivo: {dispositivo}\n"
         f"- Enlace: {enlace}"
     )
+
+
+def encolar_playlist_por_colaborador(
+    nombre_playlist: str,
+    añadido_por: str = "",
+    limite: int = 10,
+    solo_listar: bool = False,
+) -> str:
+    """Busca una playlist, filtra sus canciones por quien las añadió y las pone en cola."""
+    token = obtener_access_token()
+    if not token:
+        return (
+            "Spotify no está vinculado. El usuario debe enviar /spotify en Telegram "
+            "y abrir el enlace de autorización."
+        )
+
+    headers = {"Authorization": f"Bearer {token}"}
+    limite = max(1, min(int(limite or 10), 25))
+    filtro_usuario = (añadido_por or "").strip().lower()
+
+    with httpx.Client(timeout=15.0) as http:
+        res_me = http.get("https://api.spotify.com/v1/me", headers=headers)
+        if res_me.status_code != 200:
+            return f"Error leyendo perfil de Spotify ({res_me.status_code})."
+        me_data = res_me.json()
+        mi_id = (me_data.get("id") or "").lower()
+        mi_nombre = (me_data.get("display_name") or "").lower()
+
+        # Buscar la playlist en la biblioteca del usuario (priorizando coincidencia exacta)
+        buscado = nombre_playlist.strip().lower()
+        playlist_id: str | None = None
+        playlist_nombre_real = nombre_playlist.strip()
+        coincidencia_parcial: tuple[str, str] | None = None
+        url_playlists = "https://api.spotify.com/v1/me/playlists?limit=50"
+
+        while url_playlists and not playlist_id:
+            res_pl = http.get(url_playlists, headers=headers)
+            if res_pl.status_code != 200:
+                return (
+                    f"Error listando playlists ({res_pl.status_code}): {res_pl.text[:150]}. "
+                    "Si faltan permisos de lectura, envía /spotify y vuelve a vincular."
+                )
+            datos_pl = res_pl.json()
+            for item in datos_pl.get("items") or []:
+                if not item:
+                    continue
+                nombre_item = item.get("name") or ""
+                if nombre_item.lower() == buscado:
+                    playlist_id = item["id"]
+                    playlist_nombre_real = nombre_item
+                    break
+                if buscado in nombre_item.lower() and not coincidencia_parcial:
+                    coincidencia_parcial = (item["id"], nombre_item)
+            url_playlists = datos_pl.get("next")
+
+        if not playlist_id and coincidencia_parcial:
+            playlist_id, playlist_nombre_real = coincidencia_parcial
+
+        if not playlist_id:
+            return f"No encontré ninguna playlist llamada '{nombre_playlist}' en tu Spotify."
+
+        # Recorrer pistas (compatible con /items y /tracks)
+        ruta_pistas = "tracks"
+        url_tracks = f"https://api.spotify.com/v1/playlists/{playlist_id}/{ruta_pistas}?limit=100"
+        res_prueba = http.get(url_tracks, headers=headers)
+        if res_prueba.status_code in (400, 404):
+            ruta_pistas = "items"
+            url_tracks = f"https://api.spotify.com/v1/playlists/{playlist_id}/{ruta_pistas}?limit=100"
+            res_prueba = http.get(url_tracks, headers=headers)
+
+        if res_prueba.status_code == 403:
+            return (
+                "Faltan permisos para leer playlists privadas o colaborativas. "
+                "Envía /spotify en Telegram y vuelve a aceptar el enlace."
+            )
+        if res_prueba.status_code != 200:
+            return f"Error leyendo '{playlist_nombre_real}' ({res_prueba.status_code}): {res_prueba.text[:150]}"
+
+        cache_usuarios: dict[str, str] = {mi_id: f"{mi_id} {mi_nombre}".strip()}
+        coincidencias: list[tuple[str, str]] = []
+        datos_tr = res_prueba.json()
+
+        while True:
+            for item in datos_tr.get("items") or []:
+                track = item.get("track") or item.get("item") or {}
+                uri = track.get("uri") or ""
+                if not uri.startswith("spotify:track:"):
+                    continue
+
+                autor_id = ((item.get("added_by") or {}).get("id") or "").lower()
+                if filtro_usuario:
+                    if autor_id not in cache_usuarios and autor_id:
+                        res_u = http.get(f"https://api.spotify.com/v1/users/{autor_id}", headers=headers)
+                        nombre_u = res_u.json().get("display_name", "") if res_u.status_code == 200 else ""
+                        cache_usuarios[autor_id] = f"{autor_id} {nombre_u}".lower().strip()
+
+                    etiqueta_autor = cache_usuarios.get(autor_id, autor_id)
+                    es_mio = (
+                        filtro_usuario in ("yo", "mi", "mí", "mias", "mías", "xavi")
+                        and autor_id == mi_id
+                    )
+                    if not es_mio and filtro_usuario not in etiqueta_autor:
+                        continue
+
+                artistas = ", ".join(a.get("name", "") for a in (track.get("artists") or []))
+                titulo = f"{artistas} - {track.get('name', 'Sin título')}"
+                coincidencias.append((titulo, uri))
+
+            siguiente = datos_tr.get("next")
+            if not siguiente:
+                break
+            res_sig = http.get(siguiente, headers=headers)
+            if res_sig.status_code != 200:
+                break
+            datos_tr = res_sig.json()
+
+        if not coincidencias:
+            quien = f" añadidas por '{añadido_por}'" if añadido_por else ""
+            return f"No encontré canciones{quien} en la playlist '{playlist_nombre_real}'."
+
+        seleccion = (
+            random.sample(coincidencias, limite)
+            if len(coincidencias) > limite
+            else coincidencias
+        )
+
+        if solo_listar:
+            listado = "\n".join(f"• {titulo}" for titulo, _ in seleccion)
+            return f"Canciones en '{playlist_nombre_real}' ({len(coincidencias)} encontradas):\n{listado}"
+
+        params_disp, error_disp = _obtener_params_dispositivo(headers)
+        if error_disp:
+            return error_disp
+
+        encoladas: list[str] = []
+        for titulo, uri in seleccion:
+            params_q = dict(params_disp)
+            params_q["uri"] = uri
+            res_q = http.post(
+                "https://api.spotify.com/v1/me/player/queue",
+                params=params_q,
+                headers=headers,
+                content=b"",
+            )
+            if res_q.status_code == 403:
+                return "Spotify rechazó añadir canciones a la cola (requiere Spotify Premium)."
+            if res_q.status_code == 404:
+                return "No hay ningún dispositivo activo en Spotify. Abre la app e inténtalo de nuevo."
+            if res_q.status_code in (200, 202, 204):
+                encoladas.append(titulo)
+
+        if not encoladas:
+            return "No se pudo añadir ninguna canción a la cola de Spotify."
+
+        resumen = "\n".join(f"• {t}" for t in encoladas)
+        return f"Añadidas {len(encoladas)} canciones de '{playlist_nombre_real}' a la cola:\n{resumen}"
