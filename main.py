@@ -250,7 +250,7 @@ def generar_pildora_aleman_a1(palabras_vistas: list[str] | None = None) -> tuple
         clave_respaldo, texto_respaldo = PILDORAS_RESPALDO_A1[dia_ano % len(PILDORAS_RESPALDO_A1)]
         return texto_respaldo, clave_respaldo
 
-    match = re.search(r"\*\*Palabra:\*\*\s*([^\n—-(]+)", texto_generado)
+    match = re.search(r"\*\*Palabra:\*\*\s*([^\n—(-]+)", texto_generado)
     palabra_extraida = match.group(1).strip() if match else ""
     return texto_generado, palabra_extraida
 
