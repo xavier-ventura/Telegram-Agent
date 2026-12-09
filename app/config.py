@@ -16,15 +16,8 @@ PERFIL_USUARIO = os.getenv(
     "Usuario general. Responde de forma útil y directa en español.",
 )
 
-API_KEYS = [
-    k.strip()
-    for k in (
-        os.getenv("GEMINI_API_KEY"),
-        os.getenv("GEMINI_API_KEY_2"),
-        os.getenv("GEMINI_API_KEY_3"),
-    )
-    if k and k.strip()
-]
+_raw_gemini_keys = os.getenv("API_KEYS") or os.getenv("GEMINI_API_KEY") or ""
+API_KEYS = [k.strip() for k in _raw_gemini_keys.split(",") if k.strip()]
 
 if not API_KEYS:
     raise RuntimeError("Falta configurar GEMINI_API_KEY en las variables de entorno.")
@@ -32,16 +25,16 @@ if not API_KEYS:
 GROQ_API_KEY = (os.getenv("GROQ_API_KEY") or "").strip() or None
 
 MODELOS = [
-    "gemini-3.6-flash",
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
     "gemini-3.8-flash",
+    "gemini-3.7-flash",
+    "gemini-2.5-flash",
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
 ]
-
-MODELOS_GROQ = [
-    "qwen/qwen3.8-27b",
-    "openai/gpt-oss-120b",
-    "openai/gpt-oss-20b",
-]
-
 MODELOS_GROQ = [
     "qwen/qwen3.8-27b",
     "openai/gpt-oss-120b",
