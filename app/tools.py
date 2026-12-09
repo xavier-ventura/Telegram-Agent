@@ -16,6 +16,7 @@ from app.spotify import (
     obtener_gustos_spotify,
     reproducir_playlist_spotify,
     ver_reproduccion_actual_spotify,
+    anadir_canciones_a_playlist_existente,
 )
 
 enfriamiento_open_meteo: float = 0.0
@@ -252,6 +253,24 @@ def crear_herramienta_playlist_spotify(
     return crear_playlist_spotify
 
 
+def crear_herramienta_anadir_playlist(
+    avisar_estado: Callable[[str], None] | None = None,
+) -> Callable[[str, list[str]], str]:
+    def anadir_canciones_playlist_spotify(
+        nombre_playlist: str,
+        canciones: list[str],
+    ) -> str:
+        """Añade canciones a una playlist que YA EXISTE en Spotify (no crea una lista nueva).
+        Pasa el nombre, enlace o URI de la playlist existente y una lista de strings con formato 'Artista - Canción'."""
+        if avisar_estado:
+            avisar_estado(f"➕ Añadiendo canciones a '{nombre_playlist}'...")
+        resultado = anadir_canciones_a_playlist_existente(nombre_playlist, canciones)
+        if avisar_estado:
+            avisar_estado("✍️ Redactando respuesta...")
+        return resultado
+
+    return anadir_canciones_playlist_spotify
+
 def crear_herramienta_reproducir_playlist(
     avisar_estado: Callable[[str], None] | None = None,
 ) -> Callable[[str], str]:
@@ -390,4 +409,5 @@ def obtener_herramientas(
         crear_herramienta_colaborador_spotify(avisar_estado),
         crear_herramienta_calendario(avisar_estado),
         crear_herramienta_statsfm(avisar_estado),
+        crear_herramienta_anadir_playlist(avisar_estado),
     ]

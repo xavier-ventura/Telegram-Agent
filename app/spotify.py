@@ -775,3 +775,114 @@ def encolar_playlist_por_colaborador(
 
         resumen = "\n".join(f"• {t}" for t in encoladas)
         return f"Añadidas {len(encoladas)} canciones de '{playlist_nombre_real}' a la cola:\n{resumen}"
+
+
+def anadir_canciones_a_playlist_existente(
+    nombre_playlist: str,
+    canciones: list[str],
+) -> str:
+    """Busca una playlist existente del usuario y añade las canciones indicadas."""
+    token = obtener_access_token()
+    if not token:
+        return (
+            "Spotify no está vinculado. El usuario debe enviar /spotify en Telegram "
+            "y abrir el enlace de autorización."
+        )
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    }
+    consulta_pl = nombre_playlist.strip()
+    playlist_id: str | None = None
+    nombre_real = consulta_pl
+
+    if "open.spotify.com/playlist/" in consulta_pl:
+        parte = consulta_pl.split("open.spotify.com/playlist/", 1)[1]
+        playlist_id = parte.split("?")[0].split("/")[0].strip()
+    elif "spotify:playlist:" in consulta_pl:
+        playlist_id = consulta_pl.split("spotify:playlist:", 1)[1].split()[0].strip()
+
+    if not playlist_id:
+        buscado = consulta_pl.lower()
+        coincidencia_parcial: tuple[str, str] | None = None
+        url_playlists = "https://api.spotify.com/v1/me/playlists?limit=50"
+
+        while url_playlists and not playlist_id:
+            res_pl = httpx.get(
+                url_playlists,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=10.0,
+            )
+            if res_pl.status_code != 200:
+                return f"Error listando playlists ({res_pl.status_code}): {res_pl.text[:150]}"
+            datos_pl = res_pl.json()
+            for item in datos_pl.get("items") or []:
+                if not item:
+                    continue
+                nombre_item = item.get("name") or ""
+                if nombre_item.lower() == buscado:
+                    playlist_id = item["id"]
+                    nombre_real = nombre_item
+                    break
+                if buscado in nombre_item.lower() and not coincidencia_parcial:
+                    coincidencia_parcial = (item["id"], nombre_item)
+            url_playlists = datos_pl.get("next")
+
+        if not playlist_id and coincidencia_parcial:
+            playlist_id, nombre_real = coincidencia_parcial
+
+    if not playlist_id:
+        return f"No encontré ninguna playlist llamada '{nombre_playlist}' en tu biblioteca de Spotify."
+
+    uris: list[str] = []
+    encontradas: list[str] = []
+    no_encontradas: list[str] = []
+
+    for consulta in canciones[:30]:
+        res_busqueda = httpx.get(
+            "https://api.spotify.com/v1/search",
+            params={"q": consulta, "type": "track", "limit": 1, "market": "ES"},
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=10.0,
+        )
+        if res_busqueda.status_code == 200:
+            items = res_busqueda.json().get("tracks", {}).get("items", [])
+            if items:
+                track = items[0]
+                uris.append(track["uri"])
+                arts = ", ".join(a["name"] for a in track.get("artists", []))
+                encontradas.append(f"- {track['name']} ({arts})")
+                continue
+        no_encontradas.append(consulta)
+
+    if not uris:
+        return f"No se encontró ninguna de esas canciones en Spotify para añadir a '{nombre_real}'."
+
+    res_add = None
+    for ruta in ("items", "tracks"):
+        res_add = httpx.post(
+            f"https://api.spotify.com/v1/playlists/{playlist_id}/{ruta}",
+            headers=headers,
+            json={"uris": uris},
+            timeout=15.0,
+        )
+        if res_add.status_code in (200, 201):
+            break
+
+    if res_add is None or res_add.status_code not in (200, 201):
+        codigo = res_add.status_code if res_add else "N/A"
+        detalle = res_add.text[:180] if res_add else "sin respuesta"
+        return (
+            f"Spotify no permitió añadir canciones a '{nombre_real}' ({codigo}: {detalle}). "
+            "Comprueba que seas propietario o colaborador de esa playlist."
+        )
+
+    aviso_faltantes = (
+        f"\nNo encontradas: {', '.join(no_encontradas)}" if no_encontradas else ""
+    )
+    return (
+        f"Añadidas {len(uris)} canciones a la playlist '{nombre_real}':\n"
+        + "\n".join(encontradas)
+        + aviso_faltantes
+    )

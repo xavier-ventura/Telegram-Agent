@@ -244,6 +244,28 @@ ESQUEMA_HERRAMIENTAS_GROQ = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "anadir_canciones_playlist_spotify",
+            "description": "Añade canciones a una playlist existente en Spotify sin crear una nueva.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "nombre_playlist": {
+                        "type": "string",
+                        "description": "Nombre, URL o URI de la playlist existente.",
+                    },
+                    "canciones": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Lista en formato 'Artista - Canción'.",
+                    },
+                },
+                "required": ["nombre_playlist", "canciones"],
+            },
+        },
+    },
 ]
 
 
@@ -270,6 +292,7 @@ def construir_instrucciones(recuerdos: list[str]) -> str:
         "- NUNCA inventes previsiones meteorológicas de días futuros que no aparezcan en el resultado real de consultar_tiempo, ni afirmes haber ejecutado acciones en Spotify sin haber llamado a la herramienta.\n"
         "- Cuando te pidan canciones de un colaborador en Spotify y tengas su ID guardado en los recuerdos, llama directamente a encolar_playlist_colaborador pasando ese ID exacto en 'anadido_por' con solo_listar=False; nunca reutilices fallos de turnos anteriores ni listes canciones sin ejecutar la herramienta.\n"
         "- Si te piden añadir a la cola canciones de un género, estilo o ambiente sin dar títulos, elige tú varias canciones reales representativas y llama a anadir_cola_spotify una vez por cada canción (nunca busques el nombre del género como título).\n"
+        "- Si te piden añadir canciones a una playlist que ya existe, usa SIEMPRE anadir_canciones_playlist_spotify; usa crear_playlist_spotify solo cuando pidan crear una lista nueva.\n"
         "- Ante CUALQUIER pregunta sobre estadísticas musicales, reproducciones o periodos distintos (hoy, semanas, 6 meses, año, histórico), llama SIEMPRE de nuevo a consultar_estadisticas_statsfm; nunca reutilices cifras de mensajes anteriores del chat ni cambies la etiqueta del periodo devuelto por la herramienta.\n"
         "- Cuando te pidan número de escuchas, reproducciones o tiempo escuchado en stats.fm, llama SIEMPRE a consultar_estadisticas_statsfm aunque ya hayas hablado de música antes. NUNCA inventes reproducciones, minutos ni títulos de canciones, y si la herramienta devuelve ERROR_TOOL, informa del motivo exacto al usuario.\n"
         "- No uses tablas Markdown ni cursivas con guion bajo (_texto_); usa listas con viñetas y **negritas**.\n"
