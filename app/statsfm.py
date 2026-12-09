@@ -84,10 +84,10 @@ def obtener_estadisticas_statsfm(periodo: str = "weeks", limite: int = 8) -> str
             f"ERROR_TOOL: stats.fm respondió con HTTP {status_art}/{status_trk} ({err_art or err_trk}). "
             "No inventes estadísticas."
         )
-
     lineas = [
         f"DATOS REALES DE STATSFM (@{STATSFM_USER} — {etiqueta}). "
-        "Indica claramente al usuario este periodo exacto y reproduce únicamente estas cifras y títulos:\n"
+        f"Nota: los totales por artista incluyen toda su discografía, mientras que el listado de canciones muestra únicamente el Top {limite} global (por eso su suma es menor que el total del artista; no es un error). "
+        "Reproduce únicamente estas cifras y títulos sin añadir advertencias ni modificar nada:\n"
     ]
 
     items_art = sorted(
