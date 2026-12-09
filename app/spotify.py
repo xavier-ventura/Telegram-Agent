@@ -662,14 +662,14 @@ def encolar_playlist_por_colaborador(
         ruta_pistas = "tracks"
         url_tracks = f"https://api.spotify.com/v1/playlists/{playlist_id}/{ruta_pistas}?limit=100"
         res_prueba = http.get(url_tracks, headers=headers)
-        if res_prueba.status_code in (400, 404):
+        if res_prueba.status_code in (400, 403, 404):
             ruta_pistas = "items"
             url_tracks = f"https://api.spotify.com/v1/playlists/{playlist_id}/{ruta_pistas}?limit=100"
             res_prueba = http.get(url_tracks, headers=headers)
 
         if res_prueba.status_code == 403:
             return (
-                "Faltan permisos para leer playlists privadas o colaborativas. "
+                f"Faltan permisos para leer playlists privadas o colaborativas ({res_prueba.text[:150]}). "
                 "Envía /spotify en Telegram y vuelve a aceptar el enlace."
             )
         if res_prueba.status_code != 200:
