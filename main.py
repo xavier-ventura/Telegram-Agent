@@ -198,3 +198,16 @@ async def enviar_resumen_matutino():
         await enviar_telegram(int(MI_CHAT_ID), mensaje)
     except Exception:
         print(f"Error en enviar_resumen_matutino:\n{traceback.format_exc()}")
+
+@app.post("/cron/resumen-diario")
+async def cron_resumen_diario(
+    background_tasks: BackgroundTasks,
+    x_cron_secret: str | None = Header(default=None),
+):
+    if not CRON_SECRET:
+        raise HTTPException(status_code=500, detail="CRON_SECRET no configurado.")
+    if not x_cron_secret or not hmac.compare_digest(x_cron_secret, CRON_SECRET):
+        raise HTTPException(status_code=401, detail="No autorizado.")
+
+    background_tasks.add_task(enviar_resumen_matutino)
+    return {"ok": True, "status": "Resumen diario programado."}
